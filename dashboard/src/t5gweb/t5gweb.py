@@ -248,6 +248,34 @@ def init_cache():
             libtelco5g.redis_set(key, json.dumps(value))
 
 
+@click.command("level4-backfill")
+@click.option(
+    "--apply", is_flag=True, help="Update the JIRA cards (default is a dry run)."
+)
+@with_appcontext
+def level4_backfill(apply):
+    """Add the LEVEL4 label to existing open cards of LEVEL-4 accounts.
+
+    One-time migration, run from a dashboard pod after the cases cache has
+    been refreshed with account numbers:
+        flask level4-backfill          # dry run, lists the cards
+        flask level4-backfill --apply  # labels them in JIRA
+    """
+    cfg = set_cfg()
+    if not cfg["level4_accounts"]:
+        click.echo("level4_accounts is empty; nothing to do.")
+        return
+    if apply and os.getenv("READ_ONLY", "false") == "true":
+        click.echo("READ_ONLY=true: not changing Jira, running a dry run instead.")
+        apply = False
+    cards = cache.backfill_level4_labels(cfg, apply=apply)
+    prefix = "labelled" if apply else "would label"
+    for card, case_number in sorted(cards.items()):
+        click.echo(f"{prefix} {card} (case {case_number})")
+    summary = "labelled" if apply else "to label (dry run, use --apply)"
+    click.echo(f"{len(cards)} card(s) {summary}.")
+
+
 def init_app(app):
     """Register CLI commands with the Flask application
 
@@ -257,3 +285,4 @@ def init_app(app):
         app: Flask application instance to register commands with
     """
     app.cli.add_command(init_cache)
+    app.cli.add_command(level4_backfill)

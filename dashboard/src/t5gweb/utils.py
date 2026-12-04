@@ -21,6 +21,52 @@ from slack_sdk.errors import SlackApiError
 # letter-less value used to make them fail.
 SEVERITY_LABELS = {1: "Urgent", 2: "High", 3: "Medium", 4: "Low"}
 
+# JIRA label put on cards of LEVEL-4 customers (accounts listed in the
+# ``level4_accounts`` setting). Those cards skip new-card notifications and are
+# hidden from the table view unless explicitly requested.
+LEVEL4_LABEL = "LEVEL4"
+
+
+def get_level4_accounts():
+    """Return the LEVEL-4 account numbers from the ``level4_accounts`` setting.
+
+    The setting is a JSON array of account numbers. Unset, invalid JSON, or a
+    non-array value yields an empty list, which disables the feature.
+
+    Returns:
+        list[str]: account numbers, as strings.
+    """
+    raw = os.environ.get("level4_accounts")
+    if not raw:
+        return []
+    try:
+        accounts = json.loads(raw)
+    except json.JSONDecodeError:
+        logging.warning("level4_accounts is not valid JSON; ignoring it")
+        return []
+    if not isinstance(accounts, list):
+        logging.warning("level4_accounts is not a JSON array; ignoring it")
+        return []
+    return [str(account).strip() for account in accounts if str(account).strip()]
+
+
+def is_level4_case(case_data, cfg):
+    """Return True if a case belongs to a LEVEL-4 account.
+
+    Args:
+        case_data: case projection (needs ``account_number``).
+        cfg: configuration dictionary (needs ``level4_accounts``).
+    """
+    account_number = case_data.get("account_number")
+    if not account_number:
+        return False
+    return str(account_number).strip() in (cfg.get("level4_accounts") or [])
+
+
+def is_level4_card(card_data):
+    """Return True if a card carries the LEVEL4 label."""
+    return LEVEL4_LABEL in (card_data.get("labels") or [])
+
 
 def severity_label(severity):
     """Return the label of a case severity, or None if there is none to find.
@@ -339,6 +385,7 @@ def set_cfg():
     )
     if os.environ.get("sla_settings"):
         cfg["sla_settings"] = json.loads(os.environ.get("sla_settings"))
+    cfg["level4_accounts"] = get_level4_accounts()
 
     # postgres
     cfg["POSTGRESQL_USER"] = os.environ.get("POSTGRESQL_USER")
@@ -384,6 +431,7 @@ def set_defaults():
     defaults["email"] = ""
     defaults["type"] = "Story"
     defaults["labels"] = ""
+    defaults["level4_accounts"] = []
     defaults["priority"] = "High"
     defaults["points"] = 3
     defaults["password"] = ""
