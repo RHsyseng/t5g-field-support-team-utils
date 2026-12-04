@@ -6,7 +6,7 @@
 import json
 import logging
 import os
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urlencode, urljoin, urlparse
 
 from flask import (
     Blueprint,
@@ -38,7 +38,12 @@ from t5gweb.libtelco5g import (
 )
 from t5gweb.t5gweb import get_new_cases, get_new_comments, get_trending_cards, plots
 from t5gweb.taskmgr import refresh_background
-from t5gweb.utils import agentic_ui_access_allowed, make_pie_dict, set_cfg
+from t5gweb.utils import (
+    agentic_ui_access_allowed,
+    is_level4_card,
+    make_pie_dict,
+    set_cfg,
+)
 
 BP = Blueprint("ui", __name__, url_prefix="/")
 login_manager = LoginManager()
@@ -492,6 +497,33 @@ def table_view_trends():
     )
 
 
+def _filter_level4_cards(cards):
+    """Hide LEVEL4 cards from a table view unless ``?level4=show`` is set.
+
+    Args:
+        cards: cards keyed by card key, as cached in Redis
+
+    Returns:
+        tuple: (cards to display, toggle dict for the template with ``shown``
+            and ``url`` - the current URL with ``level4=show`` flipped, other
+            query parameters preserved)
+    """
+    shown = request.args.get("level4") == "show"
+    args = request.args.to_dict(flat=False)
+    if shown:
+        args.pop("level4", None)
+    else:
+        args["level4"] = ["show"]
+        cards = {
+            card: data
+            for card, data in (cards or {}).items()
+            if not is_level4_card(data)
+        }
+    query = urlencode(args, doseq=True)
+    url = request.path + ("?" + query if query else "")
+    return cards, {"shown": shown, "url": url}
+
+
 @BP.route("/table/")
 @login_required
 def table_view():
@@ -504,7 +536,7 @@ def table_view():
         str: Rendered HTML table template with cards sorted by severity
     """
     cfg = set_cfg()
-    cards = redis_get("cards")
+    cards, level4_toggle = _filter_level4_cards(redis_get("cards"))
     return render_template(
         "ui/table.html",
         timestamp=redis_get("timestamp"),
@@ -512,6 +544,7 @@ def table_view():
         jira_server=cfg["server"],
         page_title="severity",
         sla_settings=cfg["sla_settings"],
+        level4_toggle=level4_toggle,
     )
 
 
@@ -527,7 +560,7 @@ def table_view_all():
         str: Rendered HTML table template with all cards sorted by severity
     """
     cfg = set_cfg()
-    cards = redis_get("cards")
+    cards, level4_toggle = _filter_level4_cards(redis_get("cards"))
     return render_template(
         "ui/table.html",
         timestamp=redis_get("timestamp"),
@@ -535,6 +568,7 @@ def table_view_all():
         jira_server=cfg["server"],
         page_title="all-severity",
         sla_settings=cfg["sla_settings"],
+        level4_toggle=level4_toggle,
     )
 
 

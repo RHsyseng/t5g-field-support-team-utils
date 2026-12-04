@@ -49,10 +49,16 @@
     {% endfor %}
 {%- endmacro %}
 
-{% macro cases_table(new_comments, jira_server, sla_settings) -%}
+{% macro cases_table(new_comments, jira_server, sla_settings, level4_toggle=None) -%}
     <div class="container-fluid pt-2" id="expand-buttons">
         <button type="button" class="btn btn-outline-dark" id="expand-button">Expand All Rows</button>
         <button type="button" class="btn btn-outline-dark" id="collapse-button">Collapse All Rows</button>
+        {% if level4_toggle %}
+            <a class="btn {{ 'btn-dark' if level4_toggle.shown else 'btn-outline-dark' }}"
+               id="level4-toggle" href="{{ level4_toggle.url }}">
+                {{ 'Hide' if level4_toggle.shown else 'Show' }} LEVEL4 Customers
+            </a>
+        {% endif %}
     </div>
     <div class="loading text-center fs-3">Loading Table...</div>
     <div class="case-table" style="display: none;">

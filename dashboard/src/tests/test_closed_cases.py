@@ -59,10 +59,12 @@ def _projection_node(
     product="OpenShift 4.16",
     createdate="2026-01-01T00:00:00.000Z",
     last_update="2026-02-01T00:00:00.000Z",
+    account_number="1234567",
 ):
     """Build a RedHatSupportCase node like the projection query returns."""
     return {
         "CaseNumber__c": {"value": case_number},
+        "Account_Number__c": {"value": account_number},
         "RedHatSupportAccount": {"Name": {"value": account}},
         "Status": {"value": status},
         "Priority": {"value": severity},
@@ -505,6 +507,7 @@ class TestFetchCaseProjectionUiapi:
         assert result == {
             "11111111": {
                 "account": "ACME",
+                "account_number": "1234567",
                 "severity": "2 (High)",
                 "status": "Closed",
                 "problem": "disk full",
