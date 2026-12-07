@@ -254,7 +254,7 @@ def init_cache():
 )
 @with_appcontext
 def level4_backfill(apply):
-    """Add the LEVEL4 label to existing open cards of LEVEL-4 accounts.
+    """Add the LEVEL4 label to existing cards of LEVEL-4 accounts.
 
     One-time migration, run from a dashboard pod after the cases cache has
     been refreshed with account numbers:

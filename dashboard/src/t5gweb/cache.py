@@ -715,7 +715,7 @@ def backfill_tracked_cases(cfg, token, cases, tracked_case_numbers):
 
 
 def backfill_level4_labels(cfg, apply=False):
-    """Add the LEVEL4 label to existing open cards of LEVEL-4 accounts.
+    """Add the LEVEL4 label to existing cards of LEVEL-4 accounts.
 
     One-time migration for cards created before the LEVEL4 label existed;
     new cards get it at creation. Cases whose cached projection has no

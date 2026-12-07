@@ -492,7 +492,7 @@ def _process_single_case(case, cases, context, cfg, assignee):
     """
     # Handle old cases with potential previous cards
     if _is_old_case(cases[case]):
-        if _handle_old_case(case, context, cfg):
+        if _handle_old_case(case, context, cfg, cases[case]):
             return None  # Case was handled by reopening existing card
 
     # Add watcher if needed
@@ -543,16 +543,36 @@ def _is_old_case(case_data):
     return case_creation_date < date_now - datetime.timedelta(days=15)
 
 
-def _handle_old_case(case, context, cfg):
+def _ensure_level4_label(issue, case_data, cfg):
+    """Add the LEVEL4 label to an existing card of a LEVEL-4 account's case.
+
+    Cards created before the account was listed don't carry the label, so a
+    reused (reopened) card gets it here. Failures are logged, not raised: the
+    label must not block the reopen itself.
+    """
+    if not is_level4_case(case_data or {}, cfg):
+        return
+    labels = list(getattr(issue.fields, "labels", None) or [])
+    if LEVEL4_LABEL in labels:
+        return
+    try:
+        issue.update(fields={"labels": labels + [LEVEL4_LABEL]})
+    except JIRAError as e:
+        logging.error("failed to add the LEVEL4 label to %s: %s", issue.key, e)
+
+
+def _handle_old_case(case, context, cfg, case_data=None):
     """Handle old cases by checking for and reopening previous cards
 
     Searches for existing JIRA cards associated with the case and reopens
-    them if found, rather than creating a new card.
+    them if found, rather than creating a new card. A reused card of a
+    LEVEL-4 account's case gets the LEVEL4 label.
 
     Args:
         case: Case number to check
         context: Context dictionary containing JIRA connection and sprint info
         cfg: Configuration dictionary
+        case_data: case projection, used to decide on the LEVEL4 label
 
     Returns:
         bool: True if previous card was found and reopened, False otherwise
@@ -562,6 +582,7 @@ def _handle_old_case(case, context, cfg):
     read_only = os.getenv("READ_ONLY", "false") == "true"
 
     if previous_issue and not read_only:
+        _ensure_level4_label(previous_issue, case_data, cfg)
         # Only a card that is in a genuinely closed/done column was ever closed,
         # so only such a card should be "reopened". Any open card -- whether it
         # is still in To Do or a human has actively advanced it (In Progress,
@@ -1340,7 +1361,10 @@ def sync_priority(cfg):
 
 
 def find_level4_backfill_cards(cfg, cases, cards):
-    """Find open cards of LEVEL-4 accounts that are missing the LEVEL4 label.
+    """Find cards of LEVEL-4 accounts that are missing the LEVEL4 label.
+
+    Closed cards are included: the cards cache holds the whole sprint and
+    ``/table/all`` lists closed cards too.
 
     Args:
         cfg: Configuration dictionary (needs ``level4_accounts``)
@@ -1352,7 +1376,7 @@ def find_level4_backfill_cards(cfg, cases, cards):
     """
     to_label = {}
     for card, data in cards.items():
-        if data.get("card_status") == "Done" or is_level4_card(data):
+        if is_level4_card(data):
             continue
         case_number = data.get("case_number")
         if is_level4_case(cases.get(case_number) or {}, cfg):
@@ -1361,7 +1385,7 @@ def find_level4_backfill_cards(cfg, cases, cards):
 
 
 def cases_missing_account_number(cases, cards):
-    """Return the case numbers of open, unlabelled cards lacking an account number.
+    """Return the case numbers of unlabelled cards lacking an account number.
 
     Projections carried forward from before ``account_number`` existed (cases
     that left the open saved-search) never get it back, so the backfill has to
@@ -1371,8 +1395,7 @@ def cases_missing_account_number(cases, cards):
         {
             data.get("case_number")
             for data in cards.values()
-            if data.get("card_status") != "Done"
-            and not is_level4_card(data)
+            if not is_level4_card(data)
             and data.get("case_number")
             and not (cases.get(data.get("case_number")) or {}).get("account_number")
         }
@@ -1398,7 +1421,7 @@ def add_level4_label(cfg, to_label):
             labels = list(issue.fields.labels or [])
             if LEVEL4_LABEL not in labels:
                 issue.update(fields={"labels": labels + [LEVEL4_LABEL]})
-        except JIRAError as e:
+        except Exception as e:
             logging.error("failed to add the LEVEL4 label to %s: %s", card, e)
             continue
         labelled[card] = case_number

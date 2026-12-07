@@ -13,6 +13,7 @@ from t5gweb.libtelco5g import (
     _build_card_info,
     _card_labels,
     _filter_level4_notifications,
+    _handle_old_case,
     cases_missing_account_number,
     find_level4_backfill_cards,
     sync_portal_to_jira,
@@ -250,10 +251,12 @@ class TestBackfill:
         }
         return cases, cards
 
-    def test_finds_open_unlabelled_level4_cards(self):
+    def test_finds_unlabelled_level4_cards(self):
+        # K-3 is closed but still listed by /table/all, so it is labelled too.
         cases, cards = self._data()
         assert find_level4_backfill_cards(LEVEL4_CFG, cases, cards) == {
-            "K-1": "01111111"
+            "K-1": "01111111",
+            "K-3": "03333333",
         }
 
     def test_cases_missing_account_number(self):
@@ -285,6 +288,8 @@ class TestBackfill:
         def get_issue(conn, key, cfg):
             if key == "K-ERR":
                 raise JIRAError("boom")
+            if key == "K-NET":
+                raise ConnectionError("network down")
             issue = types.SimpleNamespace(fields=types.SimpleNamespace(labels=["x"]))
             issue.update = lambda fields: calls["updates"].__setitem__(key, fields)
             return issue
@@ -306,7 +311,10 @@ class TestBackfill:
         cases, cards = self._data()
         calls = self._patch(monkeypatch, cases, cards)
 
-        assert backfill_level4_labels(LEVEL4_CFG) == {"K-1": "01111111"}
+        assert backfill_level4_labels(LEVEL4_CFG) == {
+            "K-1": "01111111",
+            "K-3": "03333333",
+        }
         assert calls["writes"] == [] and calls["updates"] == {}
         assert cards["K-1"]["labels"] == []
 
@@ -322,6 +330,7 @@ class TestBackfill:
 
         assert backfill_level4_labels(LEVEL4_CFG) == {
             "K-1": "01111111",
+            "K-3": "03333333",
             "K-5": "09999999",
         }
         assert calls["fetched"] == [["09999999"]]
@@ -336,34 +345,54 @@ class TestBackfill:
             lambda *a: (_ for _ in ()).throw(RuntimeError("down")),
         )
 
-        assert backfill_level4_labels(LEVEL4_CFG) == {"K-1": "01111111"}
+        assert backfill_level4_labels(LEVEL4_CFG) == {
+            "K-1": "01111111",
+            "K-3": "03333333",
+        }
 
     def test_apply_labels_cards(self, monkeypatch):
         monkeypatch.delenv("READ_ONLY", raising=False)
         cases, cards = self._data()
         calls = self._patch(monkeypatch, cases, cards)
 
-        assert backfill_level4_labels(LEVEL4_CFG, apply=True) == {"K-1": "01111111"}
-        assert calls["updates"] == {"K-1": {"labels": ["x", LEVEL4_LABEL]}}
+        expected = {"K-1": "01111111", "K-3": "03333333"}
+        assert backfill_level4_labels(LEVEL4_CFG, apply=True) == expected
+        assert calls["updates"] == {
+            "K-1": {"labels": ["x", LEVEL4_LABEL]},
+            "K-3": {"labels": ["x", LEVEL4_LABEL]},
+        }
         ((key, written),) = calls["writes"]
         assert key == "cards"
         assert written["K-1"]["labels"] == [LEVEL4_LABEL]
+        assert written["K-3"]["labels"] == [LEVEL4_LABEL]
         assert written["K-2"]["labels"] == []
 
     def test_apply_skips_failed_cards(self, monkeypatch):
         monkeypatch.delenv("READ_ONLY", raising=False)
         cases, cards = self._data()
         cases["0ERR0000"] = _case("1111111")
+        cases["0NET0000"] = _case("1111111")
+        # K-ERR fails with a JIRA error, K-NET with a network error; both are
+        # skipped and the other cards are still labelled and cached.
         cards["K-ERR"] = {
             "case_number": "0ERR0000",
             "card_status": "Backlog",
             "labels": [],
         }
+        cards["K-NET"] = {
+            "case_number": "0NET0000",
+            "card_status": "Backlog",
+            "labels": [],
+        }
         calls = self._patch(monkeypatch, cases, cards)
 
-        assert backfill_level4_labels(LEVEL4_CFG, apply=True) == {"K-1": "01111111"}
+        assert backfill_level4_labels(LEVEL4_CFG, apply=True) == {
+            "K-1": "01111111",
+            "K-3": "03333333",
+        }
         ((_, written),) = calls["writes"]
         assert written["K-ERR"]["labels"] == []
+        assert written["K-NET"]["labels"] == []
 
     def test_apply_keeps_a_concurrent_refresh(self, monkeypatch):
         monkeypatch.delenv("READ_ONLY", raising=False)
@@ -385,6 +414,52 @@ class TestBackfill:
 
         assert backfill_level4_labels(LEVEL4_CFG, apply=True) == {}
         assert calls["writes"] == [] and calls["updates"] == {}
+
+
+class TestReopenedCard:
+    """A reused (reopened) card of a LEVEL-4 case gets the LEVEL4 label."""
+
+    def _run(self, monkeypatch, case_data, labels, status="Done", update=None):
+        monkeypatch.delenv("READ_ONLY", raising=False)
+        updates = []
+        issue = types.SimpleNamespace(
+            key="K-1",
+            fields=types.SimpleNamespace(
+                labels=labels, status=types.SimpleNamespace(name=status)
+            ),
+            update=update or (lambda fields: updates.append(fields)),
+        )
+        monkeypatch.setattr(libtelco5g, "get_previous_card", lambda *a: issue)
+        context = {
+            "jira_conn": types.SimpleNamespace(
+                add_issues_to_sprint=lambda *a: None,
+                transition_issue=lambda *a: None,
+                add_comment=lambda *a: None,
+            ),
+            "sprint": types.SimpleNamespace(id=42),
+        }
+        assert _handle_old_case("01111111", context, LEVEL4_CFG, case_data) is True
+        return updates
+
+    def test_level4_case_gets_label(self, monkeypatch):
+        updates = self._run(monkeypatch, _case("1111111"), ["field"])
+        assert updates == [{"labels": ["field", LEVEL4_LABEL]}]
+
+    def test_open_card_gets_label_too(self, monkeypatch):
+        updates = self._run(monkeypatch, _case("1111111"), ["field"], status="New")
+        assert updates == [{"labels": ["field", LEVEL4_LABEL]}]
+
+    def test_already_labelled(self, monkeypatch):
+        assert self._run(monkeypatch, _case("1111111"), [LEVEL4_LABEL]) == []
+
+    def test_normal_case_untouched(self, monkeypatch):
+        assert self._run(monkeypatch, _case("2222222"), ["field"]) == []
+
+    def test_label_failure_does_not_block_reopen(self, monkeypatch):
+        def fail(fields):
+            raise JIRAError("boom")
+
+        self._run(monkeypatch, _case("1111111"), ["field"], update=fail)
 
 
 def test_saved_search_stores_account_number(monkeypatch):
