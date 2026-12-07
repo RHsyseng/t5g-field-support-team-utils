@@ -347,7 +347,7 @@ def create_cards(cfg, new_cases, action="none"):
     Returns:
         tuple: A 3-tuple containing:
             - notification_content: Dictionary of notification messages keyed by
-              card key
+              card key (none for LEVEL4 cards, which are created silently)
             - new_cards: Dictionary of created card data keyed by card key
             - novel_cases: List of case numbers for which cards were created
     """
@@ -370,7 +370,8 @@ def create_cards(cfg, new_cases, action="none"):
         result = _process_single_case(case, cases, context, cfg, assignments[case])
         if result:
             new_cards[result["card_key"]] = result["card_data"]
-            notification_content[result["card_key"]] = result["notification"]
+            if result["notification"]:
+                notification_content[result["card_key"]] = result["notification"]
 
     return notification_content, new_cards, novel_cases
 
@@ -492,7 +493,7 @@ def _process_single_case(case, cases, context, cfg, assignee):
     """
     # Handle old cases with potential previous cards
     if _is_old_case(cases[case]):
-        if _handle_old_case(case, context, cfg, cases[case]):
+        if _handle_old_case(case, cases, context, cfg):
             return None  # Case was handled by reopening existing card
 
     # Add watcher if needed
@@ -511,8 +512,12 @@ def _process_single_case(case, cases, context, cfg, assignee):
     # Post-process the card
     _post_process_card(new_card, case, cases, context, cfg)
 
-    # Generate notification content
-    notification = generate_notification_content(cfg, assignee, new_card, case, cases)
+    # Generate notification content; LEVEL4 cards are created silently
+    notification = None
+    if LEVEL4_LABEL not in card_info["labels"]:
+        notification = generate_notification_content(
+            cfg, assignee, new_card, case, cases
+        )
 
     # Build card data for return
     card_data = _build_card_data(new_card, case, cases, cfg, assignee)
@@ -550,7 +555,7 @@ def _ensure_level4_label(issue, case_data, cfg):
     reused (reopened) card gets it here. Failures are logged, not raised: the
     label must not block the reopen itself.
     """
-    if not is_level4_case(case_data or {}, cfg):
+    if not is_level4_case(case_data, cfg):
         return
     labels = list(getattr(issue.fields, "labels", None) or [])
     if LEVEL4_LABEL in labels:
@@ -561,7 +566,7 @@ def _ensure_level4_label(issue, case_data, cfg):
         logging.error("failed to add the LEVEL4 label to %s: %s", issue.key, e)
 
 
-def _handle_old_case(case, context, cfg, case_data=None):
+def _handle_old_case(case, cases, context, cfg):
     """Handle old cases by checking for and reopening previous cards
 
     Searches for existing JIRA cards associated with the case and reopens
@@ -570,9 +575,9 @@ def _handle_old_case(case, context, cfg, case_data=None):
 
     Args:
         case: Case number to check
+        cases: Dictionary of all case data
         context: Context dictionary containing JIRA connection and sprint info
         cfg: Configuration dictionary
-        case_data: case projection, used to decide on the LEVEL4 label
 
     Returns:
         bool: True if previous card was found and reopened, False otherwise
@@ -582,7 +587,7 @@ def _handle_old_case(case, context, cfg, case_data=None):
     read_only = os.getenv("READ_ONLY", "false") == "true"
 
     if previous_issue and not read_only:
-        _ensure_level4_label(previous_issue, case_data, cfg)
+        _ensure_level4_label(previous_issue, cases[case], cfg)
         # Only a card that is in a genuinely closed/done column was ever closed,
         # so only such a card should be "reopened". Any open card -- whether it
         # is still in To Do or a human has actively advanced it (In Progress,
@@ -687,25 +692,6 @@ def _assign_cases_batch(novel_cases, cases, cfg):
     return assignments
 
 
-def _card_labels(case_data, cfg):
-    """Return the JIRA labels for a new card.
-
-    The configured labels, plus LEVEL4 when the case's account is in the
-    ``level4_accounts`` list.
-
-    Args:
-        case_data: case projection of the card's case
-        cfg: Configuration dictionary with ``labels`` and ``level4_accounts``
-
-    Returns:
-        list: labels for the card (a new list; ``cfg["labels"]`` is untouched)
-    """
-    labels = list(cfg["labels"] or [])
-    if is_level4_case(case_data, cfg) and LEVEL4_LABEL not in labels:
-        labels.append(LEVEL4_LABEL)
-    return labels
-
-
 def _build_card_info(case, cases, cfg, assignee):
     """Build the card info dictionary for JIRA card creation
 
@@ -746,7 +732,8 @@ def _build_card_info(case, cases, cfg, assignee):
         "issuetype": {"name": cfg["type"]},
         "components": [{"name": cfg["component"]}],
         "priority": {"name": priority},
-        "labels": _card_labels(cases[case], cfg),
+        "labels": cfg["labels"]
+        + ([LEVEL4_LABEL] if is_level4_case(cases[case], cfg) else []),
         "summary": summary[:253] + ".." if len(summary) > 253 else summary,
         "description": (
             full_description[:253] + ".."
@@ -872,7 +859,7 @@ def _build_card_data(new_card, case, cases, cfg, assignee):
         "assignee": assignee,
         "case_number": case,
         "tags": tags,
-        "labels": _card_labels(cases[case], cfg),
+        "labels": new_card.fields.labels,
         "bugzilla": bz,
         "severity": re.search(r"[a-zA-Z]+", cases[case]["severity"]).group(),
         "priority": new_card.fields.priority.name,
@@ -1474,31 +1461,6 @@ def get_issues_in_sprint(cfg, sprint, jira_conn, max_results=False):
     return cards["issues"]
 
 
-def _filter_level4_notifications(notification_content, new_cards):
-    """Drop the notifications of newly created LEVEL4 cards.
-
-    LEVEL4 cards are still created and cached; the team just isn't notified
-    about them by email or Slack.
-
-    Args:
-        notification_content: notifications keyed by card key
-        new_cards: card data of the newly created cards, keyed by card key
-
-    Returns:
-        dict: notification_content without the LEVEL4 cards' entries
-    """
-    skipped = [
-        card for card in notification_content if is_level4_card(new_cards.get(card, {}))
-    ]
-    if skipped:
-        logging.warning("not notifying about LEVEL4 cards: %s", skipped)
-    return {
-        card: content
-        for card, content in notification_content.items()
-        if card not in skipped
-    }
-
-
 def sync_portal_to_jira():
     """Synchronize Red Hat Portal cases to JIRA by creating missing cards
 
@@ -1553,17 +1515,10 @@ def sync_portal_to_jira():
         notification_content, new_cards, novel_cases = create_cards(
             cfg, new_cases, action="create"
         )
-        if len(new_cards) != len(notification_content):
-            logging.warning("# of notifications does not match number of new cards")
-        notification_content = _filter_level4_notifications(
-            notification_content, new_cards
-        )
         if notification_content:
             logging.warning("notifying team about new JIRA cards")
             notified_cases = [
-                new_cards[card]["case_number"]
-                for card in notification_content
-                if card in new_cards
+                new_cards[card]["case_number"] for card in notification_content
             ]
             cfg["subject"] += ": {}".format(", ".join(notified_cases))
             email_notify(cfg, notification_content)

@@ -11,8 +11,6 @@ from t5gweb.cache import backfill_level4_labels
 from t5gweb.libtelco5g import (
     _build_card_data,
     _build_card_info,
-    _card_labels,
-    _filter_level4_notifications,
     _handle_old_case,
     cases_missing_account_number,
     find_level4_backfill_cards,
@@ -101,57 +99,84 @@ class TestIsLevel4:
         assert is_level4_card(card) is expected
 
 
+def _fake_new_card(key="K-1", labels=None):
+    """A created JIRA issue, as returned (reloaded) by create_issue."""
+    return types.SimpleNamespace(
+        key=key,
+        fields=types.SimpleNamespace(
+            status=types.SimpleNamespace(name="New"),
+            created="2026-01-01",
+            priority=types.SimpleNamespace(name="Normal"),
+            labels=labels or [],
+        ),
+    )
+
+
 class TestCardLabels:
+    CFG = {**LEVEL4_CFG, "project": "P", "type": "Story", "component": "C"}
+
     def test_level4_case_gets_label(self):
-        assert _card_labels(_case("1111111"), LEVEL4_CFG) == [
-            "field",
-            "no-qe",
-            LEVEL4_LABEL,
-        ]
-
-    def test_normal_case_keeps_configured_labels(self):
-        assert _card_labels(_case("2222222"), LEVEL4_CFG) == ["field", "no-qe"]
-
-    def test_does_not_mutate_cfg(self):
-        _card_labels(_case("1111111"), LEVEL4_CFG)
-        assert LEVEL4_CFG["labels"] == ["field", "no-qe"]
-
-    def test_no_duplicate(self):
-        cfg = {"labels": ["field", LEVEL4_LABEL], "level4_accounts": ["1111111"]}
-        assert _card_labels(_case("1111111"), cfg) == ["field", LEVEL4_LABEL]
-
-    def test_build_card_info_and_data(self):
-        cfg = {**LEVEL4_CFG, "project": "P", "type": "Story", "component": "C"}
         cases = {"01234567": _case("1111111")}
-        info = _build_card_info("01234567", cases, cfg, None)
+        info = _build_card_info("01234567", cases, self.CFG, None)
         assert info["labels"] == ["field", "no-qe", LEVEL4_LABEL]
 
-        new_card = types.SimpleNamespace(
-            fields=types.SimpleNamespace(
-                status=types.SimpleNamespace(name="New"),
-                created="2026-01-01",
-                priority=types.SimpleNamespace(name="Normal"),
-            )
-        )
-        data = _build_card_data(new_card, "01234567", cases, cfg, None)
+    def test_normal_case_keeps_configured_labels(self):
+        cases = {"01234567": _case("2222222")}
+        info = _build_card_info("01234567", cases, self.CFG, None)
+        assert info["labels"] == ["field", "no-qe"]
+
+    def test_does_not_mutate_cfg(self):
+        cases = {"01234567": _case("1111111")}
+        _build_card_info("01234567", cases, self.CFG, None)
+        assert self.CFG["labels"] == ["field", "no-qe"]
+
+    def test_card_data_takes_the_created_card_labels(self):
+        cases = {"01234567": _case("1111111")}
+        new_card = _fake_new_card(labels=["field", LEVEL4_LABEL])
+        data = _build_card_data(new_card, "01234567", cases, self.CFG, None)
         assert is_level4_card(data)
 
 
-class TestNotifications:
-    def test_filters_level4_cards(self):
-        notifications = {"K-1": {"body": "a"}, "K-2": {"body": "b"}}
-        new_cards = {
-            "K-1": {"labels": ["field", LEVEL4_LABEL]},
-            "K-2": {"labels": ["field"]},
-        }
-        assert _filter_level4_notifications(notifications, new_cards) == {
-            "K-2": {"body": "b"}
-        }
+class TestCreateCardsNotifications:
+    """LEVEL4 cards are created and returned, but get no notification."""
 
-    def test_all_level4(self):
-        notifications = {"K-1": {"body": "a"}}
-        new_cards = {"K-1": {"labels": [LEVEL4_LABEL]}}
-        assert _filter_level4_notifications(notifications, new_cards) == {}
+    def test_level4_cards_have_no_notification(self, monkeypatch):
+        cfg = {**TestCardLabels.CFG}
+        cases = {"01111111": _case("1111111"), "02222222": _case("2222222")}
+        keys = {"01111111": "K-1", "02222222": "K-2"}
+        monkeypatch.setattr(
+            libtelco5g,
+            "_setup_card_creation_context",
+            lambda cfg: {"created_cases": [], "jira_conn": None, "token": None},
+        )
+        monkeypatch.setattr(libtelco5g, "redis_get", lambda key: cases)
+        monkeypatch.setattr(
+            libtelco5g,
+            "_assign_cases_batch",
+            lambda novel, cases, cfg: {case: None for case in novel},
+        )
+        monkeypatch.setattr(libtelco5g, "_is_old_case", lambda data: False)
+        monkeypatch.setattr(
+            libtelco5g,
+            "_create_jira_card",
+            lambda info, conn: _fake_new_card(
+                keys[info["summary"][:8]], info["labels"]
+            ),
+        )
+        monkeypatch.setattr(libtelco5g, "_post_process_card", lambda *a: None)
+        monkeypatch.setattr(
+            libtelco5g,
+            "generate_notification_content",
+            lambda cfg, assignee, card, case, cases: {"body": case},
+        )
+
+        notifications, new_cards, _ = libtelco5g.create_cards(
+            cfg, list(cases), action="create"
+        )
+
+        assert sorted(new_cards) == ["K-1", "K-2"]
+        assert is_level4_card(new_cards["K-1"])
+        assert notifications == {"K-2": {"body": "02222222"}}
 
 
 @pytest.fixture
@@ -191,7 +216,10 @@ def sync_env(monkeypatch):
             }
             for card, (case, level4) in created.items()
         }
-        notifications = {card: {"body": card} for card in created}
+        # create_cards builds no notification for LEVEL4 cards.
+        notifications = {
+            card: {"body": card} for card, (_, level4) in created.items() if not level4
+        }
         monkeypatch.setattr(
             libtelco5g,
             "create_cards",
@@ -438,7 +466,8 @@ class TestReopenedCard:
             ),
             "sprint": types.SimpleNamespace(id=42),
         }
-        assert _handle_old_case("01111111", context, LEVEL4_CFG, case_data) is True
+        cases = {"01111111": case_data}
+        assert _handle_old_case("01111111", cases, context, LEVEL4_CFG) is True
         return updates
 
     def test_level4_case_gets_label(self, monkeypatch):
