@@ -562,7 +562,7 @@ def _ensure_level4_label(issue, case_data, cfg):
         return
     try:
         issue.update(fields={"labels": labels + [LEVEL4_LABEL]})
-    except JIRAError as e:
+    except Exception as e:
         logging.error("failed to add the LEVEL4 label to %s: %s", issue.key, e)
 
 

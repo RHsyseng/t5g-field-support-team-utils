@@ -497,17 +497,25 @@ def table_view_trends():
     )
 
 
-def _filter_level4_cards(cards):
+def _filter_level4_cards(cards, cfg):
     """Hide LEVEL4 cards from a table view unless ``?level4=show`` is set.
+
+    When the feature is off (empty ``level4_accounts``), nothing is hidden and
+    there is no toggle, so cards still labelled LEVEL4 from an earlier list
+    are shown again.
 
     Args:
         cards: cards keyed by card key, as cached in Redis
+        cfg: Configuration dictionary (needs ``level4_accounts``)
 
     Returns:
         tuple: (cards to display, toggle dict for the template with ``shown``
             and ``url`` - the current URL with ``level4=show`` flipped, other
-            query parameters preserved)
+            query parameters preserved - or None when the feature is off)
     """
+    if not cfg.get("level4_accounts"):
+        return cards, None
+
     shown = request.args.get("level4") == "show"
     args = request.args.to_dict(flat=False)
     if shown:
@@ -536,7 +544,7 @@ def table_view():
         str: Rendered HTML table template with cards sorted by severity
     """
     cfg = set_cfg()
-    cards, level4_toggle = _filter_level4_cards(redis_get("cards"))
+    cards, level4_toggle = _filter_level4_cards(redis_get("cards"), cfg)
     return render_template(
         "ui/table.html",
         timestamp=redis_get("timestamp"),
@@ -560,7 +568,7 @@ def table_view_all():
         str: Rendered HTML table template with all cards sorted by severity
     """
     cfg = set_cfg()
-    cards, level4_toggle = _filter_level4_cards(redis_get("cards"))
+    cards, level4_toggle = _filter_level4_cards(redis_get("cards"), cfg)
     return render_template(
         "ui/table.html",
         timestamp=redis_get("timestamp"),

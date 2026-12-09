@@ -98,7 +98,7 @@ Without the agents stack the rest of the dashboard works as usual, and the AI Ag
 - are left out of the new-card email and Slack notifications,
 - are hidden from the table views (`/table/`, `/table/all`) unless you click "Show LEVEL4 Customers" (or add `?level4=show` to the URL).
 
-Removing the `LEVEL4` label from a card in Jira turns it back into a normal card. Leaving the setting empty or unset turns the feature off.
+Removing the `LEVEL4` label from a card in Jira turns it back into a normal card. Leaving the setting empty or unset turns the feature off everywhere: cards still labelled `LEVEL4` show in the tables again and the button is hidden. Removing only some accounts from the list keeps their existing cards hidden until the label is removed from them.
 
 Cards created before an account was added to the list don't have the label. To label them, run this once from a dashboard container, after the cases cache has refreshed (account numbers missing from the cache, e.g. for cases closed before the upgrade, are fetched from the portal):
 

@@ -484,9 +484,12 @@ class TestReopenedCard:
     def test_normal_case_untouched(self, monkeypatch):
         assert self._run(monkeypatch, _case("2222222"), ["field"]) == []
 
-    def test_label_failure_does_not_block_reopen(self, monkeypatch):
+    @pytest.mark.parametrize(
+        "error", [JIRAError("boom"), ConnectionError("network down")]
+    )
+    def test_label_failure_does_not_block_reopen(self, monkeypatch, error):
         def fail(fields):
-            raise JIRAError("boom")
+            raise error
 
         self._run(monkeypatch, _case("1111111"), ["field"], update=fail)
 
@@ -545,7 +548,7 @@ class TestTableFilter:
         from flask import Flask
 
         with Flask(__name__).test_request_context("/table/?order=x"):
-            cards, toggle = ui._filter_level4_cards(self.CARDS)
+            cards, toggle = ui._filter_level4_cards(self.CARDS, LEVEL4_CFG)
         assert list(cards) == ["K-2"]
         assert toggle == {"shown": False, "url": "/table/?order=x&level4=show"}
 
@@ -553,7 +556,7 @@ class TestTableFilter:
         from flask import Flask
 
         with Flask(__name__).test_request_context("/table/?level4=1"):
-            cards, toggle = ui._filter_level4_cards(self.CARDS)
+            cards, toggle = ui._filter_level4_cards(self.CARDS, LEVEL4_CFG)
         assert list(cards) == ["K-2"]
         assert toggle == {"shown": False, "url": "/table/?level4=show"}
 
@@ -561,6 +564,14 @@ class TestTableFilter:
         from flask import Flask
 
         with Flask(__name__).test_request_context("/table/all?level4=show&order=x"):
-            cards, toggle = ui._filter_level4_cards(self.CARDS)
+            cards, toggle = ui._filter_level4_cards(self.CARDS, LEVEL4_CFG)
         assert list(cards) == ["K-1", "K-2"]
         assert toggle == {"shown": True, "url": "/table/all?order=x"}
+
+    def test_feature_off_shows_labelled_cards(self, ui):
+        from flask import Flask
+
+        with Flask(__name__).test_request_context("/table/"):
+            cards, toggle = ui._filter_level4_cards(self.CARDS, {"level4_accounts": []})
+        assert list(cards) == ["K-1", "K-2"]
+        assert toggle is None
