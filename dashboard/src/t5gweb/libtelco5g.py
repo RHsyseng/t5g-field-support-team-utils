@@ -21,10 +21,13 @@ from jira.exceptions import JIRAError
 from slack_sdk import WebClient
 
 from t5gweb.utils import (
+    LEVEL4_LABEL,
     email_notify,
     exists_or_zero,
     format_date,
     get_token,
+    is_level4_card,
+    is_level4_case,
     is_support_case_number,
     make_headers,
     set_cfg,
@@ -344,7 +347,7 @@ def create_cards(cfg, new_cases, action="none"):
     Returns:
         tuple: A 3-tuple containing:
             - notification_content: Dictionary of notification messages keyed by
-              card key
+              card key (none for LEVEL4 cards, which are created silently)
             - new_cards: Dictionary of created card data keyed by card key
             - novel_cases: List of case numbers for which cards were created
     """
@@ -367,7 +370,8 @@ def create_cards(cfg, new_cases, action="none"):
         result = _process_single_case(case, cases, context, cfg, assignments[case])
         if result:
             new_cards[result["card_key"]] = result["card_data"]
-            notification_content[result["card_key"]] = result["notification"]
+            if result["notification"]:
+                notification_content[result["card_key"]] = result["notification"]
 
     return notification_content, new_cards, novel_cases
 
@@ -489,7 +493,7 @@ def _process_single_case(case, cases, context, cfg, assignee):
     """
     # Handle old cases with potential previous cards
     if _is_old_case(cases[case]):
-        if _handle_old_case(case, context, cfg):
+        if _handle_old_case(case, cases, context, cfg):
             return None  # Case was handled by reopening existing card
 
     # Add watcher if needed
@@ -508,8 +512,12 @@ def _process_single_case(case, cases, context, cfg, assignee):
     # Post-process the card
     _post_process_card(new_card, case, cases, context, cfg)
 
-    # Generate notification content
-    notification = generate_notification_content(cfg, assignee, new_card, case, cases)
+    # Generate notification content; LEVEL4 cards are created silently
+    notification = None
+    if LEVEL4_LABEL not in card_info["labels"]:
+        notification = generate_notification_content(
+            cfg, assignee, new_card, case, cases
+        )
 
     # Build card data for return
     card_data = _build_card_data(new_card, case, cases, cfg, assignee)
@@ -540,14 +548,34 @@ def _is_old_case(case_data):
     return case_creation_date < date_now - datetime.timedelta(days=15)
 
 
-def _handle_old_case(case, context, cfg):
+def _ensure_level4_label(issue, case_data, cfg):
+    """Add the LEVEL4 label to an existing card of a LEVEL-4 account's case.
+
+    Cards created before the account was listed don't carry the label, so a
+    reused (reopened) card gets it here. Failures are logged, not raised: the
+    label must not block the reopen itself.
+    """
+    if not is_level4_case(case_data, cfg):
+        return
+    labels = list(getattr(issue.fields, "labels", None) or [])
+    if LEVEL4_LABEL in labels:
+        return
+    try:
+        issue.update(fields={"labels": labels + [LEVEL4_LABEL]})
+    except Exception as e:
+        logging.error("failed to add the LEVEL4 label to %s: %s", issue.key, e)
+
+
+def _handle_old_case(case, cases, context, cfg):
     """Handle old cases by checking for and reopening previous cards
 
     Searches for existing JIRA cards associated with the case and reopens
-    them if found, rather than creating a new card.
+    them if found, rather than creating a new card. A reused card of a
+    LEVEL-4 account's case gets the LEVEL4 label.
 
     Args:
         case: Case number to check
+        cases: Dictionary of all case data
         context: Context dictionary containing JIRA connection and sprint info
         cfg: Configuration dictionary
 
@@ -559,6 +587,7 @@ def _handle_old_case(case, context, cfg):
     read_only = os.getenv("READ_ONLY", "false") == "true"
 
     if previous_issue and not read_only:
+        _ensure_level4_label(previous_issue, cases[case], cfg)
         # Only a card that is in a genuinely closed/done column was ever closed,
         # so only such a card should be "reopened". Any open card -- whether it
         # is still in To Do or a human has actively advanced it (In Progress,
@@ -703,7 +732,8 @@ def _build_card_info(case, cases, cfg, assignee):
         "issuetype": {"name": cfg["type"]},
         "components": [{"name": cfg["component"]}],
         "priority": {"name": priority},
-        "labels": cfg["labels"],
+        "labels": cfg["labels"]
+        + ([LEVEL4_LABEL] if is_level4_case(cases[case], cfg) else []),
         "summary": summary[:253] + ".." if len(summary) > 253 else summary,
         "description": (
             full_description[:253] + ".."
@@ -829,7 +859,7 @@ def _build_card_data(new_card, case, cases, cfg, assignee):
         "assignee": assignee,
         "case_number": case,
         "tags": tags,
-        "labels": cfg["labels"],
+        "labels": new_card.fields.labels,
         "bugzilla": bz,
         "severity": re.search(r"[a-zA-Z]+", cases[case]["severity"]).group(),
         "priority": new_card.fields.priority.name,
@@ -1317,6 +1347,74 @@ def sync_priority(cfg):
     return out_of_sync
 
 
+def find_level4_backfill_cards(cfg, cases, cards):
+    """Find cards of LEVEL-4 accounts that are missing the LEVEL4 label.
+
+    Closed cards are included: the cards cache holds the whole sprint and
+    ``/table/all`` lists closed cards too.
+
+    Args:
+        cfg: Configuration dictionary (needs ``level4_accounts``)
+        cases: cached case projections keyed by case number
+        cards: cached cards keyed by card key
+
+    Returns:
+        dict: card key -> case number, for the cards to label
+    """
+    to_label = {}
+    for card, data in cards.items():
+        if is_level4_card(data):
+            continue
+        case_number = data.get("case_number")
+        if is_level4_case(cases.get(case_number) or {}, cfg):
+            to_label[card] = case_number
+    return to_label
+
+
+def cases_missing_account_number(cases, cards):
+    """Return the case numbers of unlabelled cards lacking an account number.
+
+    Projections carried forward from before ``account_number`` existed (cases
+    that left the open saved-search) never get it back, so the backfill has to
+    fetch it for them.
+    """
+    return sorted(
+        {
+            data.get("case_number")
+            for data in cards.values()
+            if not is_level4_card(data)
+            and data.get("case_number")
+            and not (cases.get(data.get("case_number")) or {}).get("account_number")
+        }
+    )
+
+
+def add_level4_label(cfg, to_label):
+    """Add the LEVEL4 label to JIRA cards, keeping their other labels.
+
+    Args:
+        cfg: Configuration dictionary with JIRA settings
+        to_label: card key -> case number
+
+    Returns:
+        dict: card key -> case number, for the cards that now carry the label.
+            Cards that failed are logged and left out.
+    """
+    jira_conn = jira_connection(cfg)
+    labelled = {}
+    for card, case_number in to_label.items():
+        try:
+            issue = _get_jira_issue_with_retry(jira_conn, card, cfg)
+            labels = list(issue.fields.labels or [])
+            if LEVEL4_LABEL not in labels:
+                issue.update(fields={"labels": labels + [LEVEL4_LABEL]})
+        except Exception as e:
+            logging.error("failed to add the LEVEL4 label to %s: %s", card, e)
+            continue
+        labelled[card] = case_number
+    return labelled
+
+
 def _get_jira_issue_with_retry(jira_conn, issue_key, cfg, expand=None):
     # Generated by: Cursor
     """Get JIRA issue with automatic retry on authentication errors
@@ -1419,9 +1517,10 @@ def sync_portal_to_jira():
         )
         if notification_content:
             logging.warning("notifying team about new JIRA cards")
-            if len(new_cards) != len(notification_content):
-                logging.warning("# of notifications does not match number of new cards")
-            cfg["subject"] += ": {}".format(", ".join(novel_cases))
+            notified_cases = [
+                new_cards[card]["case_number"] for card in notification_content
+            ]
+            cfg["subject"] += ": {}".format(", ".join(notified_cases))
             email_notify(cfg, notification_content)
             if cfg["slack_token"] and (
                 cfg["high_severity_slack_channel"] or cfg["low_severity_slack_channel"]
@@ -1429,6 +1528,7 @@ def sync_portal_to_jira():
                 slack_notify(cfg, notification_content)
             else:
                 logging.warning("no slack token or channel specified")
+        if new_cards:
             cards.update(new_cards)
             redis_set("cards", json.dumps(cards))
         response = {"cards_created": len(new_cases)}

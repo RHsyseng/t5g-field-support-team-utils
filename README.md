@@ -90,6 +90,23 @@ The local dev stack already points it at `http://ai-agents:8081` and runs the da
 Stop the agents stack before running `podman-compose down` here; otherwise the `dashboard_default` network is left behind because agents containers are still attached to it.
 Without the agents stack the rest of the dashboard works as usual, and the AI Agent view reports the service as unavailable.
 
+### LEVEL-4 customers
+
+`level4_accounts` holds a JSON array of account numbers, e.g. `level4_accounts=["1234567"]`. Cases from these accounts:
+
+- get the `LEVEL4` Jira label when their card is created,
+- are left out of the new-card email and Slack notifications,
+- are hidden from the table views (`/table/`, `/table/all`) unless you click "Show LEVEL4 Customers" (or add `?level4=show` to the URL).
+
+Removing the `LEVEL4` label from a card in Jira turns it back into a normal card. Leaving the setting empty or unset turns the feature off everywhere: cards still labelled `LEVEL4` show in the tables again and the button is hidden. Removing only some accounts from the list keeps their existing cards hidden until the label is removed from them.
+
+Cards created before an account was added to the list don't have the label. To label them, run this once from a dashboard container, after the cases cache has refreshed (account numbers missing from the cache, e.g. for cases closed before the upgrade, are fetched from the portal):
+
+```bash
+flask level4-backfill          # dry run: lists the cards that would be labelled
+flask level4-backfill --apply  # adds the label in Jira (skipped when READ_ONLY=true)
+```
+
 Please see our [CONTRIBUTING.md](https://github.com/RHsyseng/t5g-field-support-team-utils/blob/main/CONTRIBUTING.md) for further development help.
 ## CI
 

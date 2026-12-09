@@ -3,6 +3,7 @@
 import datetime
 import json
 import logging
+import os
 import re
 import time
 import xmlrpc
@@ -22,10 +23,12 @@ from t5gweb.database import (
 )
 from t5gweb.graphql import graphql_post, make_graphql_headers
 from t5gweb.utils import (
+    LEVEL4_LABEL,
     chunked,
     format_comment,
     format_date,
     int_or_none,
+    is_level4_card,
     is_support_case_number,
     severity_label,
     severity_text,
@@ -126,6 +129,7 @@ query CaseProjectionUIAPI($where: RedHatSupportCase_Filter, $after: String) {
       pageInfo { hasNextPage endCursor }
       edges { node {
         CaseNumber__c { value }
+        Account_Number__c { value }
         RedHatSupportAccount { Name { value } }
         Status { value }
         Priority { value }
@@ -279,8 +283,9 @@ def fetch_saved_search_cases(cfg, token, limit=None):
 
     Returns:
         list: dicts with the light projection fields (``caseNumber``, ``account``,
-            ``severity``, ``status``, ``problem``, ``product``, ``createdate``,
-            ``last_update``) - everything the case-assignment path needs.
+            ``account_number``, ``severity``, ``status``, ``problem``,
+            ``product``, ``createdate``, ``last_update``) - everything the
+            case-assignment path needs.
     """
     url = cfg["graphql_api"]
     headers = make_graphql_headers(token)
@@ -305,6 +310,9 @@ def fetch_saved_search_cases(cfg, token, limit=None):
                 {
                     "caseNumber": node["CaseNumber__c"]["value"],
                     "account": unescape_api_text(account),
+                    "account_number": (node.get("Account_Number__c") or {}).get(
+                        "value"
+                    ),
                     "severity": (node.get("Priority") or {}).get("value"),
                     "status": (node.get("Status") or {}).get("value"),
                     "problem": unescape_api_text(
@@ -475,8 +483,9 @@ def fetch_case_projection_uiapi(cfg, token, case_numbers):
         case_numbers: list of case numbers to fetch.
 
     Returns:
-        dict: case number -> projection dict (``account``, ``severity``,
-            ``status``, ``problem``, ``product``, ``createdate``, ``last_update``,
+        dict: case number -> projection dict (``account``, ``account_number``,
+            ``severity``, ``status``, ``problem``, ``product``, ``createdate``,
+            ``last_update``,
             ``is_closed``, ``closeddate``). Cases with no returned node are omitted.
     """
 
@@ -487,6 +496,7 @@ def fetch_case_projection_uiapi(cfg, token, case_numbers):
         product = ((node.get("Product") or {}).get("Name") or {}).get("value")
         return {
             "account": unescape_api_text(account),
+            "account_number": (node.get("Account_Number__c") or {}).get("value"),
             "severity": (node.get("Priority") or {}).get("value"),
             "status": (node.get("Status") or {}).get("value"),
             "problem": unescape_api_text((node.get("Subject") or {}).get("value")),
@@ -676,6 +686,7 @@ def backfill_tracked_cases(cfg, token, cases, tracked_case_numbers):
             "owner": None,
             "severity": proj["severity"],
             "account": proj["account"],
+            "account_number": proj.get("account_number"),
             "problem": proj["problem"],
             "status": remap_case_status(proj["status"]),
             "createdate": normalize_timestamp(proj["createdate"]),
@@ -701,6 +712,69 @@ def backfill_tracked_cases(cfg, token, cases, tracked_case_numbers):
         closed,
     )
     return added
+
+
+def backfill_level4_labels(cfg, apply=False):
+    """Add the LEVEL4 label to existing cards of LEVEL-4 accounts.
+
+    One-time migration for cards created before the LEVEL4 label existed;
+    new cards get it at creation. Cases whose cached projection has no
+    ``account_number`` (carried forward from before it was stored) get it
+    fetched from the UIAPI first, so their cards are not silently skipped.
+    Dry run unless ``apply`` is True. Applied labels are also patched into the
+    Redis cards cache so the table view hides the cards right away.
+
+    Args:
+        cfg: Configuration dictionary (JIRA/API settings and ``level4_accounts``)
+        apply: whether to actually update the JIRA cards
+
+    Returns:
+        dict: card key -> case number, for the cards that (would) get the label
+    """
+    cases = dict(libtelco5g.redis_get("cases"))
+    cards = libtelco5g.redis_get("cards")
+
+    missing = libtelco5g.cases_missing_account_number(cases, cards)
+    if missing:
+        logging.warning("fetching account numbers for %s cases", len(missing))
+        try:
+            token = libtelco5g.get_token(cfg.get("offline_token"))
+            projections = fetch_case_projection_uiapi(cfg, token, missing)
+        except Exception as e:
+            logging.error("failed to fetch account numbers: %s", e)
+            projections = {}
+        for case, proj in projections.items():
+            cases[case] = {
+                **(cases.get(case) or {}),
+                "account_number": proj.get("account_number"),
+            }
+        unresolved = [case for case in missing if case not in projections]
+        if unresolved:
+            logging.warning(
+                "no account number for %s cases, their cards are skipped: %s",
+                len(unresolved),
+                unresolved,
+            )
+
+    to_label = libtelco5g.find_level4_backfill_cards(cfg, cases, cards)
+    if not apply or not to_label:
+        return to_label
+
+    if os.getenv("READ_ONLY", "false") == "true":
+        logging.warning("ReadOnly mode is active - not labelling cards")
+        return {}
+
+    labelled = libtelco5g.add_level4_label(cfg, to_label)
+    if labelled:
+        # Re-read so a card refresh that finished meanwhile isn't reverted.
+        fresh = libtelco5g.redis_get("cards")
+        for card in labelled:
+            if card in fresh and not is_level4_card(fresh[card]):
+                fresh[card]["labels"] = list(fresh[card].get("labels") or []) + [
+                    LEVEL4_LABEL
+                ]
+        libtelco5g.redis_set("cards", json.dumps(fresh))
+    return labelled
 
 
 def _fetch_case_comments_uiapi(cfg, token, case_numbers):
@@ -937,6 +1011,7 @@ def get_cases(cfg):
             "owner": None,
             "severity": entry["severity"],
             "account": entry["account"],
+            "account_number": entry.get("account_number"),
             "problem": entry["problem"],
             # remap the status before anything buckets on the string downstream.
             "status": remap_case_status(entry["status"]),

@@ -188,7 +188,7 @@ def test_handle_old_case_skips_reopen_when_card_open(mocker, monkeypatch, status
     previous_issue = _fake_issue("TESTPROJ-1", "11111111: issue", status=status)
     conn, context, cfg = _handle_old_case_context(mocker, previous_issue)
 
-    result = _handle_old_case("11111111", context, cfg)
+    result = _handle_old_case("11111111", {"11111111": {}}, context, cfg)
 
     # Handled (so no duplicate card is created) but nothing was changed/posted.
     assert result is True
@@ -204,7 +204,7 @@ def test_handle_old_case_reopens_closed_card(mocker, monkeypatch, status):
     previous_issue = _fake_issue("TESTPROJ-1", "11111111: issue", status=status)
     conn, context, cfg = _handle_old_case_context(mocker, previous_issue)
 
-    result = _handle_old_case("11111111", context, cfg)
+    result = _handle_old_case("11111111", {"11111111": {}}, context, cfg)
 
     assert result is True
     conn.add_issues_to_sprint.assert_called_once_with(42, ["TESTPROJ-1"])
@@ -218,7 +218,7 @@ def test_handle_old_case_no_previous_card(mocker, monkeypatch):
     monkeypatch.delenv("READ_ONLY", raising=False)
     conn, context, cfg = _handle_old_case_context(mocker, None)
 
-    result = _handle_old_case("11111111", context, cfg)
+    result = _handle_old_case("11111111", {"11111111": {}}, context, cfg)
 
     assert result is False
     conn.transition_issue.assert_not_called()

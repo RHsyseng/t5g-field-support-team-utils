@@ -3,7 +3,7 @@
 {% block title %}{{ page_title }}{% endblock %}
 {% block content %}
     <div class="container-fluid copy mt-5">
-        {{ macros.cases_table(new_comments, jira_server, sla_settings) }}
+        {{ macros.cases_table(new_comments, jira_server, sla_settings, level4_toggle) }}
     </div>
     <!-- Include DataTables -->
      {{ macros.include_datatables_js_css() }}
