@@ -136,6 +136,8 @@ class JiraCard(Base):
         severity: Severity level as integer (1-4)
         no_update_date: When the case was last marked "no update needed"
             (nullable; used to drop the case from the My Queue view)
+        daily_list_notified_at: When the "added to the daily list" tagging was
+            announced (nullable); cleared again when the label is removed
         case: Relationship to parent Case record
         comments: Relationship to JiraComment records
     """
@@ -173,6 +175,9 @@ class JiraCard(Base):
     no_update_date: Mapped[Optional[datetime]] = mapped_column(
         DateTime, nullable=True
     )  # Set when the case is marked "no update needed"; excludes it from view
+    daily_list_notified_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime, nullable=True
+    )
 
     __table_args__ = (
         ForeignKeyConstraint(

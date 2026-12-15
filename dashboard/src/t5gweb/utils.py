@@ -466,6 +466,48 @@ def set_defaults():
     return defaults
 
 
+def find_team_member(cfg, assignee):
+    """Return the team-config entry for a JIRA assignee, or None.
+
+    Tries ``jira_account_id`` before the display name: the configured ``name``
+    is hand-written and does not always agree with JIRA's rendering of it (the
+    team list spells one engineer "Pokoradi Balazs" while JIRA returns "Balazs
+    Pokoradi"), so a name-only match drops their notifications silently.
+    """
+    if not assignee:
+        return None
+
+    for field, wanted in (
+        ("jira_account_id", assignee.get("accountId")),
+        ("name", assignee.get("displayName")),
+    ):
+        for member in cfg.get("team") or []:
+            if wanted and member.get(field) == wanted:
+                return member
+    return None
+
+
+def slack_dm(cfg, slack_user_id, text):
+    """Direct-message one Slack user; True when Slack accepted the message.
+
+    ``chat_postMessage`` opens the DM itself when handed a user id as the
+    channel. Failures are logged, never raised: a Slack outage must not break
+    the sync.
+    """
+    if not cfg.get("slack_token") or not slack_user_id:
+        logging.warning("Cannot send Slack DM: no slack_token or no user id")
+        return False
+
+    try:
+        WebClient(token=cfg["slack_token"]).chat_postMessage(
+            channel=slack_user_id, text=text
+        )
+        return True
+    except SlackApiError as slack_error:
+        logging.warning("failed to DM %s on slack: %s", slack_user_id, slack_error)
+        return False
+
+
 def slack_notify(ini, notification_content):
     """Send Slack notifications for new cases
 

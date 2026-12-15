@@ -21,10 +21,15 @@ from t5gweb.database import (
     load_jira_card_postgres,
     load_open_cases_postgres,
 )
+from t5gweb.database.operations import (
+    get_unannounced_daily_list_cards,
+    set_daily_list_notified,
+)
 from t5gweb.graphql import graphql_post, make_graphql_headers
 from t5gweb.utils import (
     LEVEL4_LABEL,
     chunked,
+    find_team_member,
     format_comment,
     format_date,
     int_or_none,
@@ -32,9 +37,19 @@ from t5gweb.utils import (
     is_support_case_number,
     severity_label,
     severity_text,
+    slack_dm,
     uiapi_comment_to_dict,
     unescape_api_text,
 )
+
+# JIRA label that puts a case on the daily call list.
+DAILY_LIST_LABEL = "Daily_Telco_OCP"
+
+# Redis flag saying the announcer has already seen the board. Without it the
+# first sync after a deploy would read the whole standing list as freshly
+# tagged and announce it at once; it is adopted silently instead. Clearing
+# Redis repeats that adoption, erring towards a missed tagging, not spam.
+DAILY_LIST_INIT_KEY = "daily_list_announcer_initialized"
 
 # Selection query. Account name is pulled inline via the
 # RedHatSupportAccount parent relationship so no separate /v1/accounts/{ref}
@@ -1086,6 +1101,89 @@ def get_escalations(cfg, cases):
     return escalations
 
 
+def announce_daily_list_tagging(jira_conn, card_list, cfg):
+    """Comment on, and DM about, cards newly carrying ``DAILY_LIST_LABEL``.
+
+    The sync runs hourly over the same board, so "newly" is tracked by a
+    persisted mark (``jira_cards.daily_list_notified_at``) rather than by
+    diffing the volatile Redis cache, which would re-announce the standing
+    list whenever it was cleared. Losing the label clears the mark, so a later
+    re-tagging is announced afresh. Commenting also makes the card visible in
+    the table views, which drop cards that have no Jira comments.
+
+    Posts nothing in READ_ONLY mode; logs rather than raises, so an
+    announcement can never break the card sync. Returns counts of
+    ``announced`` / ``adopted`` / ``cleared`` / ``slack_sent``.
+    """
+    result = {"announced": 0, "adopted": 0, "cleared": 0, "slack_sent": 0}
+    if os.getenv("READ_ONLY", "false") == "true":
+        logging.warning("READ_ONLY=true: not announcing daily-list taggings")
+        return result
+
+    tagged = {
+        card.key: card
+        for card in card_list
+        if DAILY_LIST_LABEL in (getattr(card.fields, "labels", None) or [])
+    }
+
+    # A card that lost the label becomes eligible to be announced again later.
+    untagged = [card.key for card in card_list if card.key not in tagged]
+    result["cleared"] = set_daily_list_notified(untagged, notified=False)
+
+    if not libtelco5g.redis_get(DAILY_LIST_INIT_KEY):
+        # First run: adopt what is already tagged without announcing it, so
+        # the standing list is not replayed at the team.
+        result["adopted"] = set_daily_list_notified(list(tagged))
+        libtelco5g.redis_set(DAILY_LIST_INIT_KEY, json.dumps(True))
+        logging.warning(
+            "daily-list announcer initialized; adopted %d card(s)", result["adopted"]
+        )
+        return result
+
+    server = cfg.get("server", "").rstrip("/")
+    for key in sorted(get_unannounced_daily_list_cards(tagged)):
+        card = tagged[key]
+        case_number = _card_case_number(card)
+        case_ref = f"Case {case_number}" if case_number else "This case"
+        try:
+            jira_conn.add_comment(
+                card,
+                f"{case_ref} has been added to the daily call list "
+                f"(`{DAILY_LIST_LABEL}`).\n\nPlease make sure this card carries "
+                "an up-to-date status before the next daily call.",
+            )
+        except Exception as e:
+            # Leave unmarked so the next sync retries rather than dropping it.
+            logging.error("failed to comment the daily-list tagging on %s: %s", key, e)
+            continue
+
+        # Mark before Slack: the comment is what must not be duplicated on the
+        # card, and a Slack failure should not cause it to be posted twice.
+        set_daily_list_notified([key])
+        result["announced"] += 1
+
+        member = find_team_member(cfg, _get_assignee_info(card))
+        if not member:
+            logging.warning("%s: assignee not in the team config, no DM sent", key)
+            continue
+        dm = (
+            f"*Added to the daily list*\n<{server}/browse/{key}|{key}> - "
+            f"{getattr(card.fields, 'summary', '') or ''}\n{case_ref} is on the "
+            "daily call list. Please make sure the card has an up-to-date "
+            "status before the next daily call."
+        )
+        if slack_dm(cfg, member.get("slack_user"), dm):
+            result["slack_sent"] += 1
+
+    if result["announced"]:
+        logging.warning(
+            "announced %d new daily-list tagging(s), %d Slack DM(s) sent",
+            result["announced"],
+            result["slack_sent"],
+        )
+    return result
+
+
 def get_cards(cfg, self=None, background=False):
     """Pull the latest information from the JIRA cards
 
@@ -1158,6 +1256,13 @@ def get_cards(cfg, self=None, background=False):
         except Exception as e:
             logging.warning("Error processing card %s: %s", card, str(e))
             continue
+
+    # After the loop, so every card row is persisted first: the announcer only
+    # considers cards it can record a mark against. Must not fail the sync.
+    try:
+        announce_daily_list_tagging(jira_conn, card_list, cfg)
+    except Exception as e:
+        logging.error("daily-list announcement step failed: %s", e)
 
     # Cache the results
     libtelco5g.redis_set("cards", json.dumps(jira_cards))
@@ -1583,7 +1688,7 @@ def _get_label_flags(labels, escalated):
             flags
     """
     potential_escalation = "PotentialEscalation" in labels and not escalated
-    daily_telco = "Daily_Telco_OCP" in labels
+    daily_telco = DAILY_LIST_LABEL in labels
 
     return {"potential_escalation": potential_escalation, "daily_telco": daily_telco}
 
