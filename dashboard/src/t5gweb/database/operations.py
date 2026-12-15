@@ -769,3 +769,66 @@ def get_my_queue_cases(active_sprint_name=None, engineer_email=None):
         session.close()
 
     return my_queue_cases
+
+
+def get_unannounced_daily_list_cards(card_ids):
+    """Return which of ``card_ids`` are stored with no announcement mark yet.
+
+    Cards absent from ``jira_cards`` are excluded on purpose rather than
+    treated as new: with no row to record a mark on, announcing them would
+    repeat on every later sync. An error yields an empty set, so a database
+    failure stays silent instead of spamming.
+    """
+    ids = list(card_ids)
+    if not ids:
+        return set()
+
+    session = db_config.SessionLocal()
+    try:
+        return {
+            row[0]
+            for row in session.query(JiraCard.jira_card_id).filter(
+                JiraCard.jira_card_id.in_(ids),
+                JiraCard.daily_list_notified_at.is_(None),
+            )
+        }
+    except Exception as e:
+        logging.error("Failed to read daily-list notification marks: %s", e)
+        return set()
+    finally:
+        session.close()
+
+
+def set_daily_list_notified(card_ids, notified=True):
+    """Set, or with ``notified=False`` clear, the daily-list announcement mark.
+
+    Clearing on label removal is what lets a card put back on the list later be
+    announced afresh. Returns the number of rows changed (0 on error).
+    """
+    ids = list(card_ids)
+    if not ids:
+        return 0
+
+    # Naive UTC, matching the other DateTime columns on the table.
+    stamp = datetime.now(timezone.utc).replace(tzinfo=None) if notified else None
+    filters = [JiraCard.jira_card_id.in_(ids)]
+    if not notified:
+        # Skip rows that hold no mark, so an untagged card is not rewritten
+        # on every hourly sync and the count reports real clears.
+        filters.append(JiraCard.daily_list_notified_at.is_not(None))
+
+    session = db_config.SessionLocal()
+    try:
+        changed = (
+            session.query(JiraCard)
+            .filter(*filters)
+            .update({JiraCard.daily_list_notified_at: stamp}, synchronize_session=False)
+        )
+        session.commit()
+        return changed
+    except Exception as e:
+        logging.error("Failed to update daily-list notification marks: %s", e)
+        session.rollback()
+        return 0
+    finally:
+        session.close()
