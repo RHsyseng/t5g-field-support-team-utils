@@ -1,5 +1,6 @@
 """initialize t5gweb application"""
 
+import logging
 import os
 
 from flask import Flask
@@ -43,6 +44,11 @@ def create_app(test_config=None):
         os.makedirs(app.instance_path)
     except OSError:
         pass
+
+    # Show the INFO logs of the t5gweb.* loggers (e.g. "t5gweb.api"); other
+    # loggers keep printing warnings only.
+    logging.basicConfig()
+    logging.getLogger("t5gweb").setLevel(logging.INFO)
 
     # Create database tables
     create_postgres_tables()

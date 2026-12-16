@@ -26,6 +26,12 @@ SEVERITY_LABELS = {1: "Urgent", 2: "High", 3: "Medium", 4: "Low"}
 # hidden from the table view unless explicitly requested.
 LEVEL4_LABEL = "LEVEL4"
 
+# JIRA "Status Summary" field of the cards, shown and edited in the table view.
+STATUS_SUMMARY_FIELD = "customfield_10814"
+STATUS_SIGNATURE_RE = re.compile(
+    r"^\s*(\{\*\}|\*)(Last Update|Update/Status Check)[^*{]*(\{\*\}|\*)\s*:"
+)
+
 
 def get_level4_accounts():
     """Return the LEVEL-4 account numbers from the ``level4_accounts`` setting.
@@ -232,35 +238,36 @@ def read_env_config(keys):
     return ecfg
 
 
-def get_agentic_ui_allowed_users():
-    """Return the set of email addresses allowed to use the agentic UI.
+def get_allowed_users(setting):
+    """Return the set of email addresses listed in an allow-list setting.
 
-    The allow-list lives in the ``agentic_ui_allowed_users`` setting
-    (ConfigMap ``dashboard-config``) as a JSON array of email addresses, in
-    the same shape as ``team`` or ``saved_search``. Addresses are normalized
-    to lowercase with surrounding whitespace stripped so matching survives
-    sloppy config edits.
+    An allow-list lives in a setting (ConfigMap ``dashboard-config``) as a
+    JSON array of email addresses, in the same shape as ``team`` or
+    ``saved_search``. Addresses are normalized to lowercase with surrounding
+    whitespace stripped so matching survives sloppy config edits.
 
     An unset, empty, or invalid value yields an empty set, which denies
-    everybody - the agentic UI is restricted by default.
+    everybody - allow-lists are restrictive by default.
+
+    Args:
+        setting: Name of the environment variable holding the allow-list.
 
     Returns:
-        set: Normalized (lowercase) email addresses allowed to access the
-            agentic UI (``/agent`` page and ``/api/ai/*`` endpoints).
+        set: Normalized (lowercase) email addresses on the allow-list.
     """
-    raw = os.environ.get("agentic_ui_allowed_users")
+    raw = os.environ.get(setting)
     if not raw:
         return set()
     try:
         addresses = json.loads(raw)
     except ValueError:
-        logging.warning("agentic_ui_allowed_users is not valid JSON; denying access")
+        logging.warning("%s is not valid JSON; denying access", setting)
         return set()
     # Tolerate a single quoted address ("someone@redhat.com") instead of an array.
     if isinstance(addresses, str):
         addresses = [addresses]
     if not isinstance(addresses, list):
-        logging.warning("agentic_ui_allowed_users is not a JSON array; denying access")
+        logging.warning("%s is not a JSON array; denying access", setting)
         return set()
     return {
         address.strip().lower()
@@ -269,12 +276,12 @@ def get_agentic_ui_allowed_users():
     }
 
 
-def agentic_ui_access_allowed(user_email):
-    """Check whether a user may access the agentic UI.
+def user_access_allowed(user_email, setting):
+    """Check whether a user is on an allow-list setting.
 
-    Gates the ``/agent`` page and every ``/api/ai/*`` endpoint. The user is
-    identified by the SAML ``mail`` attribute of the logged-in session, the
-    same identity My Queue filters queues on (``current_user.mail``).
+    The user is identified by the SAML ``mail`` attribute of the logged-in
+    session, the same identity My Queue filters queues on
+    (``current_user.mail``).
 
     Access rules:
     - A logged-in user must appear in the allow-list; an empty allow-list
@@ -292,9 +299,10 @@ def agentic_ui_access_allowed(user_email):
     Args:
         user_email: Email address of the logged-in user, or None when there
             is no usable identity.
+        setting: Name of the environment variable holding the allow-list.
 
     Returns:
-        bool: True if the user may use the agentic UI, False otherwise.
+        bool: True if the user is allowed, False otherwise.
     """
     if not user_email:
         if os.getenv("FLASK_LOGIN_DISABLED", "false") != "true":
@@ -307,10 +315,58 @@ def agentic_ui_access_allowed(user_email):
         user_email = os.getenv("ENGINEER_OVERRIDE", "")
         if not user_email:
             return True
-    allowed = get_agentic_ui_allowed_users()
+    allowed = get_allowed_users(setting)
     if not allowed:
         return False
     return user_email.strip().lower() in allowed
+
+
+def get_agentic_ui_allowed_users():
+    """Return the ``agentic_ui_allowed_users`` allow-list.
+
+    Those users may access the agentic UI (``/agent`` page and ``/api/ai/*``
+    endpoints).
+    """
+    return get_allowed_users("agentic_ui_allowed_users")
+
+
+def agentic_ui_access_allowed(user_email):
+    """Check whether a user may access the agentic UI (``/agent`` and ``/api/ai/*``)."""
+    return user_access_allowed(user_email, "agentic_ui_allowed_users")
+
+
+def status_summary_edit_allowed(user_email):
+    """Check whether a user may edit the Status Summary of a card.
+
+    Editors are listed in the ``status_summary_editors`` setting.
+    """
+    return user_access_allowed(user_email, "status_summary_editors")
+
+
+def split_status_summary(status_summary):
+    """Split a Status Summary into its body and its signature line.
+
+    The signature is the last line, e.g.
+    ``*Last Update/Status Check*: {{2026-12-14}} Jane Doe``. Jira's editor
+    writes the bold markers as ``{*}...{*}``, and older summaries use variants
+    such as ``*Last Update*:`` or ``*Update/Status Check*:``: they are
+    signatures too.
+
+    Args:
+        status_summary: Status Summary text, as stored in Jira, or None.
+
+    Returns:
+        tuple: (body, signature). The signature is None when there is none.
+    """
+    lines = (status_summary or "").rstrip().splitlines()
+    if lines and STATUS_SIGNATURE_RE.match(lines[-1]):
+        return "\n".join(lines[:-1]).rstrip(), lines[-1].strip()
+    return "\n".join(lines), None
+
+
+def status_signature(name, date):
+    """Return the signature line closing a Status Summary."""
+    return "*Last Update/Status Check*: {{%s}} %s" % (date.isoformat(), name)
 
 
 def set_cfg():

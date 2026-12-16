@@ -107,6 +107,15 @@ flask level4-backfill          # dry run: lists the cards that would be labelled
 flask level4-backfill --apply  # adds the label in Jira (skipped when READ_ONLY=true)
 ```
 
+### Status Summary
+
+The expanded row of an escalated card in the table views (on the prio-list, potential escalation, on the daily list, or crit sit) shows the Jira "Status Summary" of the card, between the JIRA Issues and the Comments.
+Users listed in `status_summary_editors` (a JSON array of email addresses, e.g. `status_summary_editors=["you@redhat.com"]`) get a textarea and a Publish button instead:
+
+- Publish writes the text to Jira, ending with the line `*Last Update/Status Check*: {{YYYY-MM-DD}} Your Name`, which replaces the previous one.
+- An empty Status Summary is pre-filled with the usual sections (Sponsor, Status, Goal Line, ...).
+- Publishing is disabled when `READ_ONLY=true`.
+
 Please see our [CONTRIBUTING.md](https://github.com/RHsyseng/t5g-field-support-team-utils/blob/main/CONTRIBUTING.md) for further development help.
 ## CI
 

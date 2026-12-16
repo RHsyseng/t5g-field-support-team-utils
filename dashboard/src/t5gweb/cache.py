@@ -24,6 +24,7 @@ from t5gweb.database import (
 from t5gweb.graphql import graphql_post, make_graphql_headers
 from t5gweb.utils import (
     LEVEL4_LABEL,
+    STATUS_SUMMARY_FIELD,
     chunked,
     format_comment,
     format_date,
@@ -32,6 +33,7 @@ from t5gweb.utils import (
     is_support_case_number,
     severity_label,
     severity_text,
+    split_status_summary,
     uiapi_comment_to_dict,
     unescape_api_text,
 )
@@ -777,6 +779,26 @@ def backfill_level4_labels(cfg, apply=False):
     return labelled
 
 
+def publish_status_summary(cfg, card, body, signature):
+    """Write a card's Status Summary to JIRA, then to the cards cache.
+
+    The cache is only updated once JIRA accepted the change, so the table
+    shows the new text right away instead of after the next card refresh.
+
+    Args:
+        cfg: Configuration dictionary with JIRA settings
+        card: JIRA card key
+        body: Status Summary text, without its signature line
+        signature: signature line closing the Status Summary
+    """
+    libtelco5g.update_status_summary(cfg, card, f"{body}\n\n{signature}")
+    cards = libtelco5g.redis_get("cards")
+    if card in cards:
+        cards[card]["status_summary"] = body
+        cards[card]["status_signature"] = signature
+        libtelco5g.redis_set("cards", json.dumps(cards))
+
+
 def _fetch_case_comments_uiapi(cfg, token, case_numbers):
     """Fetch portal comments for cases via RedHatSupportCaseComment__c.
 
@@ -1357,6 +1379,10 @@ def _build_card_data(card, cases, bugs, issues, escalations, details, time_now, 
     # Get label-based flags
     label_flags = _get_label_flags(card.fields.labels, escalation_info["escalated"])
 
+    status_summary, status_signature = split_status_summary(
+        getattr(card.fields, STATUS_SUMMARY_FIELD, None)
+    )
+
     # Build the complete card data
     return {
         "card_status": libtelco5g.status_map[card.fields.status.name],
@@ -1365,6 +1391,8 @@ def _build_card_data(card, cases, bugs, issues, escalations, details, time_now, 
         "summary": case_data["problem"],
         "description": case_data["description"],
         "comments": comments,
+        "status_summary": status_summary,
+        "status_signature": status_signature,
         "assignee": assignee,
         "contributor": contributor,
         "case_number": case_number,
