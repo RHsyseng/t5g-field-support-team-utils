@@ -273,6 +273,11 @@ span.anchor {
   height: auto;
 }
 
+/* Status Summary in the table view's child rows: keep the JIRA line breaks */
+.status-summary {
+  white-space: pre-wrap;
+}
+
 /* AI Agent view */
 #agent-search-bar {
   max-width: 500px;
