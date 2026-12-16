@@ -37,7 +37,7 @@ function escapeHtml (text) {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 }
 
-// "*Last Update/Status Check*: {{2026-12-11}} Jim" -> "Last Update/Status Check: 2026-12-11 Jim"
+// "*Last Update/Status Check*: {{2026-12-11}} John Smith" -> "Last Update/Status Check: 2026-12-11 John Smith"
 function plainSignature (signature) {
   return escapeHtml((signature || '').replace(/\{\*\}|\*|\{\{|\}\}/g, ''))
 }

@@ -23,19 +23,19 @@ class TestSplitStatusSummary:
     @pytest.mark.parametrize(
         "signature",
         [
-            "*Last Update/Status Check*: {{2026-12-11}} Jim Sisul",
-            "*Last Update/Status Check*: {{2026-12-14}}[~accountid:6155b0fe]",
-            "{*}Last Update/Status Check{*}:\xa0 02/24/26 Jim Sisul",
-            "*Update/Status Check*: 03/17/26 Jim Sisul",
-            "{*}Last Update/Stats Check{*}: 7/11/25 James Sisul",
-            "{*}Last Update{*}: 6/2/25 James Sisul",
+            "*Last Update/Status Check*: {{2026-12-11}} John Smith",
+            "*Last Update/Status Check*: {{2026-12-14}}[~accountid:123456:abcdef]",
+            "{*}Last Update/Status Check{*}:\xa0 02/24/26 John Smith",
+            "*Update/Status Check*: 03/17/26 John Smith",
+            "{*}Last Update/Stats Check{*}: 7/11/25 John Smith",
+            "{*}Last Update{*}: 6/2/25 John Smith",
         ],
     )
     def test_splits_the_signature_line(self, signature):
-        text = f"*Sponsor*: Ian\r\n\r\n*Status*: fixed\r\n\r\n{signature}\r\n"
+        text = f"*Sponsor*: Jane Doe\r\n\r\n*Status*: fixed\r\n\r\n{signature}\r\n"
 
         assert split_status_summary(text) == (
-            "*Sponsor*: Ian\n\n*Status*: fixed",
+            "*Sponsor*: Jane Doe\n\n*Status*: fixed",
             signature,
         )
 
@@ -51,7 +51,9 @@ class TestSplitStatusSummary:
         assert split_status_summary(text) == (text, None)
 
     def test_signature_must_be_the_last_line(self):
-        text = "*Last Update/Status Check*: {{2026-12-11}} Jim\n\n*Status*: fixed"
+        text = (
+            "*Last Update/Status Check*: {{2026-12-11}} John Smith\n\n*Status*: fixed"
+        )
 
         assert split_status_summary(text) == (text, None)
 
@@ -172,7 +174,7 @@ class TestPublishStatusSummary:
         "kwargs",
         [
             {"json": {"body": "  \n "}},
-            {"json": {"body": "*Last Update/Status Check*: {{2026-12-11}} Jim"}},
+            {"json": {"body": "*Last Update/Status Check*: {{2026-12-11}} John Smith"}},
             {"json": {"body": "x" * (api.STATUS_SUMMARY_MAX_LENGTH + 1)}},
             {"json": {"text": "missing body"}},
             # A cross-site HTML form can only send form data, never JSON.

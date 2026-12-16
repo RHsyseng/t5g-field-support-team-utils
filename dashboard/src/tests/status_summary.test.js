@@ -62,6 +62,6 @@ test('only prio-list, potential escalation, daily list and crit sit cards have t
 
 test('signatures are shown without the Jira markup', function () {
   const { plainSignature } = setup()
-  assert.equal(plainSignature('{*}Last Update/Status Check{*}: {{2026-12-11}} Jim'), 'Last Update/Status Check: 2026-12-11 Jim')
+  assert.equal(plainSignature('{*}Last Update/Status Check{*}: {{2026-12-11}} John Smith'), 'Last Update/Status Check: 2026-12-11 John Smith')
   assert.equal(plainSignature(null), '')
 })
