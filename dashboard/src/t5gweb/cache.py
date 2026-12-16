@@ -23,15 +23,19 @@ from t5gweb.database import (
 )
 from t5gweb.graphql import graphql_post, make_graphql_headers
 from t5gweb.utils import (
+    JIRA_MENTION_RE,
     LEVEL4_LABEL,
+    STATUS_SUMMARY_FIELD,
     chunked,
     format_comment,
     format_date,
     int_or_none,
     is_level4_card,
     is_support_case_number,
+    replace_jira_mentions,
     severity_label,
     severity_text,
+    split_status_summary,
     uiapi_comment_to_dict,
     unescape_api_text,
 )
@@ -777,6 +781,26 @@ def backfill_level4_labels(cfg, apply=False):
     return labelled
 
 
+def publish_status_summary(cfg, card, body, signature):
+    """Write a card's Status Summary to JIRA, then to the cards cache.
+
+    The cache is only updated once JIRA accepted the change, so the table
+    shows the new text right away instead of after the next card refresh.
+
+    Args:
+        cfg: Configuration dictionary with JIRA settings
+        card: JIRA card key
+        body: Status Summary text, without its signature line
+        signature: signature line closing the Status Summary
+    """
+    libtelco5g.update_status_summary(cfg, card, f"{body}\n\n{signature}")
+    cards = libtelco5g.redis_get("cards")
+    if card in cards:
+        cards[card]["status_summary"] = body
+        cards[card]["status_signature"] = signature
+        libtelco5g.redis_set("cards", json.dumps(cards))
+
+
 def _fetch_case_comments_uiapi(cfg, token, case_numbers):
     """Fetch portal comments for cases via RedHatSupportCaseComment__c.
 
@@ -1159,12 +1183,46 @@ def get_cards(cfg, self=None, background=False):
             logging.warning("Error processing card %s: %s", card, str(e))
             continue
 
+    _name_jira_mentions(jira_conn, jira_cards)
+
     # Cache the results
     libtelco5g.redis_set("cards", json.dumps(jira_cards))
     libtelco5g.redis_set(
         "timestamp", json.dumps(str(datetime.datetime.now(datetime.timezone.utc)))
     )
     return {"cards cached": len(jira_cards)}
+
+
+def _name_jira_mentions(jira_conn, cards):
+    """Show names instead of JIRA user mentions in comments and signatures.
+
+    JIRA stores a mention as ``[~accountid:...]``, which the table view would
+    show as is. The Status Summary itself is left alone: it is edited and
+    published back to JIRA, where its mentions must stay mentions.
+
+    Args:
+        jira_conn: Active JIRA connection object
+        cards: card data keyed by card key, updated in place
+    """
+    texts = []
+    for card in cards.values():
+        texts.append(card["status_signature"] or "")
+        texts.extend(body for body, _ in card["comments"])
+    account_ids = {
+        account_id for text in texts for account_id in JIRA_MENTION_RE.findall(text)
+    }
+    if not account_ids:
+        return
+    names = libtelco5g.get_jira_user_names(jira_conn, account_ids)
+    for card in cards.values():
+        if card["status_signature"]:
+            card["status_signature"] = replace_jira_mentions(
+                card["status_signature"], names
+            )
+        card["comments"] = [
+            (replace_jira_mentions(body, names), updated)
+            for body, updated in card["comments"]
+        ]
 
 
 def _get_cached_data():
@@ -1357,6 +1415,10 @@ def _build_card_data(card, cases, bugs, issues, escalations, details, time_now, 
     # Get label-based flags
     label_flags = _get_label_flags(card.fields.labels, escalation_info["escalated"])
 
+    status_summary, status_signature = split_status_summary(
+        getattr(card.fields, STATUS_SUMMARY_FIELD, None)
+    )
+
     # Build the complete card data
     return {
         "card_status": libtelco5g.status_map[card.fields.status.name],
@@ -1365,6 +1427,8 @@ def _build_card_data(card, cases, bugs, issues, escalations, details, time_now, 
         "summary": case_data["problem"],
         "description": case_data["description"],
         "comments": comments,
+        "status_summary": status_summary,
+        "status_signature": status_signature,
         "assignee": assignee,
         "contributor": contributor,
         "case_number": case_number,

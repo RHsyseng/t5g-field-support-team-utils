@@ -1,5 +1,6 @@
 """API endpoints for t5gweb"""
 
+import datetime
 import json
 import logging
 import os
@@ -17,9 +18,16 @@ from t5gweb.cache import (
     get_escalations,
     get_issue_details,
     get_stats,
+    publish_status_summary,
 )
 from t5gweb.libtelco5g import generate_stats, redis_get, redis_set, sync_portal_to_jira
-from t5gweb.utils import agentic_ui_access_allowed, set_cfg
+from t5gweb.utils import (
+    agentic_ui_access_allowed,
+    set_cfg,
+    split_status_summary,
+    status_signature,
+    status_summary_edit_allowed,
+)
 
 log = logging.getLogger(__name__)
 
@@ -158,6 +166,61 @@ def show_stats():
     """Generate and return current statistics in JSON format."""
     stats = generate_stats()
     return jsonify(stats)
+
+
+# JIRA caps text fields at 32767 characters; keep room for the signature.
+STATUS_SUMMARY_MAX_LENGTH = 32000
+
+
+@BP.route("/cards/<string:card>/status-summary", methods=["POST"])
+@login_required
+def status_summary(card):
+    """Publish the Status Summary of a card to JIRA
+
+    Expects a JSON body ``{"body": "..."}``. The signature line is added here,
+    with the editor's name and today's date (UTC). Only editors listed in
+    ``status_summary_editors`` may publish, and never in READ_ONLY mode.
+
+    Returns:
+        Response: JSON with the new ``status_summary`` and ``status_signature``
+    """
+    user_email = getattr(current_user, "mail", None)
+    if not status_summary_edit_allowed(user_email):
+        return jsonify({"error": "Not authorized to edit status summaries"}), 403
+    # No logged-in user in local dev: the dev override stands in for them.
+    editor = user_email or os.getenv("ENGINEER_OVERRIDE", "")
+    if os.getenv("READ_ONLY", "false") == "true":
+        log.warning(
+            "ReadOnly mode is active - %s cannot publish the status summary of %s",
+            editor,
+            card,
+        )
+        return jsonify({"error": "Dashboard is in read-only mode"}), 403
+
+    # get_json() only reads application/json requests, which a cross-site
+    # HTML form cannot send.
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict) or not isinstance(payload.get("body"), str):
+        return jsonify({"error": "Request body must be a JSON object with a body"}), 400
+    # Drop a signature pasted into the text: a fresh one is added below.
+    body, _ = split_status_summary(payload["body"])
+    if not body.strip():
+        return jsonify({"error": "Status summary cannot be empty"}), 400
+    if len(body) > STATUS_SUMMARY_MAX_LENGTH:
+        return jsonify({"error": "Status summary is too long"}), 400
+    if card not in (redis_get("cards") or {}):
+        return jsonify({"error": f"Unknown card: {card}"}), 404
+
+    name = getattr(current_user, "display_name", None) or editor
+    today = datetime.datetime.now(datetime.timezone.utc).date()
+    signature = status_signature(name, today)
+    try:
+        publish_status_summary(set_cfg(), card, body, signature)
+    except Exception as e:
+        log.error("failed to publish the status summary of %s: %s", card, e)
+        return jsonify({"error": "Failed to update JIRA"}), 502
+    log.info("%s published the status summary of %s", editor, card)
+    return jsonify({"status_summary": body, "status_signature": signature})
 
 
 AI_PROXY_TIMEOUT = 30

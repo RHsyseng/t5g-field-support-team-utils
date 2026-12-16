@@ -63,7 +63,9 @@
     <div class="loading text-center fs-3">Loading Table...</div>
     <div class="case-table" style="display: none;">
         <table class="table table-bordered table-hover table-responsive mt-5 w-100"
-            id="data">
+            id="data"
+            data-status-summary-editor="{{ status_summary_editor | tojson }}"
+            data-read-only="{{ read_only | tojson }}">
             <caption style="caption-side: top; text-align: center;">Note: Use shift+click to sort by multiple columns</caption>
             <thead>
                 <tr>
@@ -101,7 +103,8 @@
                             {% elif new_comments[account][status][card]['severity'] == 'Urgent' %}
                                 {% set severity_order = 4 %}
                             {% endif %}
-                            <tr data-child-data="{{ new_comments[account][status][card] | tojson | forceescape }}">
+                            <tr data-card="{{ card }}"
+                                data-child-data="{{ new_comments[account][status][card] | tojson | forceescape }}">
                                 <td
                                     class="align-middle dt-control"
                                     data-search="{{ new_comments[account][status][card] | tojson | forceescape }}">

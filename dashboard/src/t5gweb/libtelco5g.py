@@ -22,6 +22,7 @@ from slack_sdk import WebClient
 
 from t5gweb.utils import (
     LEVEL4_LABEL,
+    STATUS_SUMMARY_FIELD,
     email_notify,
     exists_or_zero,
     format_date,
@@ -1413,6 +1414,41 @@ def add_level4_label(cfg, to_label):
             continue
         labelled[card] = case_number
     return labelled
+
+
+def update_status_summary(cfg, card, status_summary):
+    """Replace the Status Summary field of a JIRA card.
+
+    Args:
+        cfg: Configuration dictionary with JIRA settings
+        card: JIRA card key
+        status_summary: new Status Summary text, signature included
+    """
+    jira_conn = jira_connection(cfg)
+    issue = _get_jira_issue_with_retry(jira_conn, card, cfg)
+    issue.update(fields={STATUS_SUMMARY_FIELD: status_summary})
+
+
+def get_jira_user_names(jira_conn, account_ids):
+    """Return the display names of JIRA users, keyed by account id.
+
+    Names are cached in Redis ("jira_users"), so each user is looked up in
+    JIRA only once. A user that cannot be found is logged and left out.
+
+    Args:
+        jira_conn: Active JIRA connection object
+        account_ids: account ids of the users
+    """
+    names = redis_get("jira_users")
+    missing = set(account_ids) - names.keys()
+    for account_id in missing:
+        try:
+            names[account_id] = jira_conn.user(account_id).displayName
+        except Exception as e:
+            logging.warning("cannot find the JIRA user %s: %s", account_id, e)
+    if missing:
+        redis_set("jira_users", json.dumps(names))
+    return names
 
 
 def _get_jira_issue_with_retry(jira_conn, issue_key, cfg, expand=None):
