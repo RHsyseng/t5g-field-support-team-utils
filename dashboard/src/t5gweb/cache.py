@@ -23,6 +23,7 @@ from t5gweb.database import (
 )
 from t5gweb.graphql import graphql_post, make_graphql_headers
 from t5gweb.utils import (
+    JIRA_MENTION_RE,
     LEVEL4_LABEL,
     STATUS_SUMMARY_FIELD,
     chunked,
@@ -31,6 +32,7 @@ from t5gweb.utils import (
     int_or_none,
     is_level4_card,
     is_support_case_number,
+    replace_jira_mentions,
     severity_label,
     severity_text,
     split_status_summary,
@@ -1181,12 +1183,46 @@ def get_cards(cfg, self=None, background=False):
             logging.warning("Error processing card %s: %s", card, str(e))
             continue
 
+    _name_jira_mentions(jira_conn, jira_cards)
+
     # Cache the results
     libtelco5g.redis_set("cards", json.dumps(jira_cards))
     libtelco5g.redis_set(
         "timestamp", json.dumps(str(datetime.datetime.now(datetime.timezone.utc)))
     )
     return {"cards cached": len(jira_cards)}
+
+
+def _name_jira_mentions(jira_conn, cards):
+    """Show names instead of JIRA user mentions in comments and signatures.
+
+    JIRA stores a mention as ``[~accountid:...]``, which the table view would
+    show as is. The Status Summary itself is left alone: it is edited and
+    published back to JIRA, where its mentions must stay mentions.
+
+    Args:
+        jira_conn: Active JIRA connection object
+        cards: card data keyed by card key, updated in place
+    """
+    texts = []
+    for card in cards.values():
+        texts.append(card["status_signature"] or "")
+        texts.extend(body for body, _ in card["comments"])
+    account_ids = {
+        account_id for text in texts for account_id in JIRA_MENTION_RE.findall(text)
+    }
+    if not account_ids:
+        return
+    names = libtelco5g.get_jira_user_names(jira_conn, account_ids)
+    for card in cards.values():
+        if card["status_signature"]:
+            card["status_signature"] = replace_jira_mentions(
+                card["status_signature"], names
+            )
+        card["comments"] = [
+            (replace_jira_mentions(body, names), updated)
+            for body, updated in card["comments"]
+        ]
 
 
 def _get_cached_data():

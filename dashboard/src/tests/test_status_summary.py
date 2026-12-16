@@ -3,6 +3,7 @@
 import datetime
 import json
 import logging
+import types
 from unittest.mock import patch
 
 import pytest
@@ -11,6 +12,7 @@ from flask_login import LoginManager
 
 from t5gweb import api, cache, libtelco5g
 from t5gweb.utils import (
+    replace_jira_mentions,
     split_status_summary,
     status_signature,
     status_summary_edit_allowed,
@@ -215,3 +217,107 @@ def test_publish_status_summary_skips_cards_gone_from_the_cache(monkeypatch):
     )
 
     cache.publish_status_summary({}, "KNIECO-1", "body", "signature")
+
+
+class TestJiraMentions:
+    NAMES = {"123456:abcdef": "John Smith"}
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "*Last Update/Status Check*: {{2026-12-14}}[~accountid:123456:abcdef]",
+            "*Last Update/Status Check*: {{2026-12-14}} [~accountid:123456:abcdef] ",
+        ],
+    )
+    def test_mentions_are_replaced_with_names(self, text):
+        assert (
+            replace_jira_mentions(text, self.NAMES).rstrip()
+            == "*Last Update/Status Check*: {{2026-12-14}} John Smith"
+        )
+
+    def test_unknown_users_stay_mentioned(self):
+        text = "{{2026-12-14}}[~accountid:999]"
+
+        assert (
+            replace_jira_mentions(text, self.NAMES) == "{{2026-12-14}} [~accountid:999]"
+        )
+
+
+class FakeJira:
+    """JIRA connection knowing one user, recording the users looked up."""
+
+    def __init__(self):
+        self.looked_up = []
+
+    def user(self, account_id):
+        self.looked_up.append(account_id)
+        if account_id != "123456:abcdef":
+            raise RuntimeError("user not found")
+        return types.SimpleNamespace(displayName="John Smith")
+
+
+@pytest.fixture
+def jira_users(monkeypatch):
+    """Redis "jira_users" key, starting with one cached user."""
+    stored = {"jira_users": {"654321:fedcba": "Jane Doe"}}
+    monkeypatch.setattr(libtelco5g, "redis_get", lambda key: dict(stored[key]))
+    monkeypatch.setattr(
+        libtelco5g,
+        "redis_set",
+        lambda key, value: stored.update({key: json.loads(value)}),
+    )
+    return stored
+
+
+class TestGetJiraUserNames:
+    def test_only_unknown_users_are_looked_up_and_cached(self, jira_users):
+        jira = FakeJira()
+
+        names = libtelco5g.get_jira_user_names(jira, {"654321:fedcba", "123456:abcdef"})
+
+        assert names == {"654321:fedcba": "Jane Doe", "123456:abcdef": "John Smith"}
+        assert jira.looked_up == ["123456:abcdef"]
+        assert jira_users["jira_users"] == names
+
+    def test_a_user_not_found_is_left_out(self, jira_users):
+        names = libtelco5g.get_jira_user_names(FakeJira(), {"999"})
+
+        assert names == {"654321:fedcba": "Jane Doe"}
+
+
+def test_comments_and_signatures_name_their_mentions(jira_users):
+    mention = "[~accountid:123456:abcdef]"
+    cards = {
+        "KNIECO-1": {
+            "status_summary": f"*Sponsor*: {mention}",
+            "status_signature": "*Last Update/Status Check*: {{2026-12-14}}" + mention,
+            "comments": [(f"thanks {mention}", "2026-12-14T10:00:00.000+0000")],
+        },
+        "KNIECO-2": {"status_summary": "", "status_signature": None, "comments": []},
+    }
+
+    cache._name_jira_mentions(FakeJira(), cards)
+
+    assert cards["KNIECO-1"]["status_signature"] == (
+        "*Last Update/Status Check*: {{2026-12-14}} John Smith"
+    )
+    assert cards["KNIECO-1"]["comments"] == [
+        ("thanks John Smith", "2026-12-14T10:00:00.000+0000")
+    ]
+    # Published back to JIRA: its mentions must stay mentions.
+    assert cards["KNIECO-1"]["status_summary"] == f"*Sponsor*: {mention}"
+    assert cards["KNIECO-2"]["status_signature"] is None
+
+
+def test_no_mention_no_jira_lookup(jira_users):
+    jira = FakeJira()
+    cards = {
+        "KNIECO-1": {
+            "status_signature": "*Last Update*: 6/2/25 John Smith",
+            "comments": [("no mention here", "2026-12-14T10:00:00.000+0000")],
+        }
+    }
+
+    cache._name_jira_mentions(jira, cards)
+
+    assert jira.looked_up == []

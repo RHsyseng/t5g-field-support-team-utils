@@ -31,6 +31,8 @@ STATUS_SUMMARY_FIELD = "customfield_10814"
 STATUS_SIGNATURE_RE = re.compile(
     r"^\s*(\{\*\}|\*)(Last Update|Update/Status Check)[^*{]*(\{\*\}|\*)\s*:"
 )
+# JIRA user mention in wiki markup: [~accountid:<account id>]
+JIRA_MENTION_RE = re.compile(r"\s*\[~accountid:([^\]]+)\]")
 
 
 def get_level4_accounts():
@@ -367,6 +369,20 @@ def split_status_summary(status_summary):
 def status_signature(name, date):
     """Return the signature line closing a Status Summary."""
     return "*Last Update/Status Check*: {{%s}} %s" % (date.isoformat(), name)
+
+
+def replace_jira_mentions(text, names):
+    """Replace the JIRA user mentions of a text with the users' names.
+
+    Args:
+        text: text in JIRA wiki markup
+        names: display names keyed by account id. A mention of a user
+            missing from it is left as is.
+    """
+    return JIRA_MENTION_RE.sub(
+        lambda mention: " " + names.get(mention.group(1), mention.group(0).strip()),
+        text,
+    )
 
 
 def set_cfg():
