@@ -43,6 +43,7 @@ from t5gweb.utils import (
     is_level4_card,
     make_pie_dict,
     set_cfg,
+    status_summary_edit_allowed,
 )
 
 BP = Blueprint("ui", __name__, url_prefix="/")
@@ -125,6 +126,21 @@ def inject_agentic_ui_access():
         "agentic_ui_access": agentic_ui_access_allowed(
             getattr(current_user, "mail", None)
         )
+    }
+
+
+@BP.app_context_processor
+def inject_status_summary_access():
+    """Expose Status Summary editing to all templates.
+
+    Lets the table view show the Status Summary as an editable textarea to
+    the ``status_summary_editors`` and as plain text to everybody else.
+    """
+    return {
+        "status_summary_editor": status_summary_edit_allowed(
+            getattr(current_user, "mail", None)
+        ),
+        "read_only": os.getenv("READ_ONLY", "false") == "true",
     }
 
 

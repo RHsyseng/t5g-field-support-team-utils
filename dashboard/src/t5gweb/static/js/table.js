@@ -28,6 +28,57 @@ function severityMismatchAttrs (jiraSeverity, caseSeverity) {
   return sevAttrs
 }
 
+// Pre-fills the Status Summary textarea of cards that have none yet
+const statusSummaryTemplate = [
+  'Sponsor', 'Status', 'Goal Line', 'Blockers', 'Collaborators', 'Next Steps', 'LE'
+].map((section) => '*' + section + '*: ').join('\n\n')
+
+function escapeHtml (text) {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+}
+
+// "*Last Update/Status Check*: {{2026-12-11}} John Smith" -> "Last Update/Status Check: 2026-12-11 John Smith"
+function plainSignature (signature) {
+  return escapeHtml((signature || '').replace(/\{\*\}|\*|\{\{|\}\}/g, ''))
+}
+
+/**
+ * Status Summary of a card: a textarea and a Publish button for editors,
+ * plain text for everybody else. Only escalated cards have one: on the
+ * prio-list, potential escalations, on the daily list, or crit sit.
+ * @param {object} data - card data (status_summary, status_signature, flags)
+ * @param {boolean} editor - is the user on the status_summary_editors list
+ * @param {boolean} readOnly - is the dashboard in READ_ONLY mode
+ * @returns {string} HTML
+ */
+function statusSummarySection (data, editor, readOnly) {
+  if (!(data.escalated || data.potential_escalation || data.daily_telco || data.crit_sit)) {
+    return ''
+  }
+  const signature = plainSignature(data.status_signature)
+  let result = '<h3>Status Summary:</h3>'
+  if (!editor) {
+    if (!data.status_summary) {
+      return result + '<p>No status summary</p>'
+    }
+    const body = escapeHtml(data.status_summary).replace(
+      /https?:\/\/[^\s<]+/g, '<a href="$&" target="_blank">$&</a>'
+    )
+    return result + '<p class="status-summary">' + body + '</p><p class="text-muted">' + signature + '</p>'
+  }
+  result +=
+    '<div class="status-summary-editor mb-3">' +
+    '<textarea class="form-control status-summary-input" rows="12"' + (readOnly ? ' disabled' : '') + '>' +
+    escapeHtml(data.status_summary || statusSummaryTemplate) +
+    '</textarea>' +
+    '<div class="d-flex align-items-center gap-3 mt-2">' +
+    '<button type="button" class="btn btn-primary status-summary-publish" disabled>Publish</button>' +
+    '<span class="text-muted status-summary-signature">' + signature + '</span>' +
+    '<span class="status-summary-feedback">' + (readOnly ? 'Dashboard is in read-only mode' : '') + '</span>' +
+    '</div></div>'
+  return result
+}
+
 // Insert Bugzilla Info and Comments into Child Rows
 function format (data) {
   let result = "<div class='card p-3'>"
@@ -115,6 +166,8 @@ function format (data) {
     }
     result += '</tbody></table>'
   }
+  const table = $('#data')
+  result += statusSummarySection(data, table.data('status-summary-editor'), table.data('read-only'))
   result += '<h3>Comments:</h3><ul>'
   for (let comment = data.comments.length - 1; comment >= 0; comment--) {
     result +=
@@ -289,6 +342,43 @@ $(document).ready(function () {
       }
     })
   })
+  // Status Summary: Publish is only enabled once the text changed
+  $('#data').on('input', '.status-summary-input', function () {
+    const editor = $(this).closest('.status-summary-editor')
+    editor.find('.status-summary-publish').prop('disabled', this.value === this.defaultValue)
+    editor.find('.status-summary-feedback').text('').removeClass('text-success text-danger')
+  })
+
+  $('#data').on('click', '.status-summary-publish', function () {
+    const button = $(this)
+    const editor = button.closest('.status-summary-editor')
+    const textarea = editor.find('.status-summary-input')[0]
+    const feedback = editor.find('.status-summary-feedback')
+    // The child row comes right after the row of its card
+    const cardRow = editor.closest('tr').prev()
+
+    button.prop('disabled', true).html('<span class="spinner-border spinner-border-sm"></span> Publishing...')
+    $.ajax({
+      type: 'POST',
+      url: '/api/cards/' + cardRow.data('card') + '/status-summary',
+      contentType: 'application/json',
+      data: JSON.stringify({ body: textarea.value }),
+      success: function (response) {
+        textarea.value = textarea.defaultValue = response.status_summary
+        editor.find('.status-summary-signature').html(plainSignature(response.status_signature))
+        // Keep the new text when the row is collapsed and expanded again
+        Object.assign(cardRow.data('child-data'), response)
+        feedback.text('Published to Jira').addClass('text-success')
+        button.text('Publish')
+      },
+      error: function (xhr) {
+        const error = xhr.responseJSON ? xhr.responseJSON.error : 'Failed to publish'
+        feedback.text(error).addClass('text-danger')
+        button.prop('disabled', false).text('Publish')
+      }
+    })
+  })
+
   $('#collapse-button').on('click', function () {
     // Disable array callback rule, this format is necessary w/ the Datatables API
     table.rows().every(function () { // eslint-disable-line array-callback-return

@@ -22,6 +22,7 @@ from slack_sdk import WebClient
 
 from t5gweb.utils import (
     LEVEL4_LABEL,
+    STATUS_SUMMARY_FIELD,
     email_notify,
     exists_or_zero,
     format_date,
@@ -1413,6 +1414,19 @@ def add_level4_label(cfg, to_label):
             continue
         labelled[card] = case_number
     return labelled
+
+
+def update_status_summary(cfg, card, status_summary):
+    """Replace the Status Summary field of a JIRA card.
+
+    Args:
+        cfg: Configuration dictionary with JIRA settings
+        card: JIRA card key
+        status_summary: new Status Summary text, signature included
+    """
+    jira_conn = jira_connection(cfg)
+    issue = _get_jira_issue_with_retry(jira_conn, card, cfg)
+    issue.update(fields={STATUS_SUMMARY_FIELD: status_summary})
 
 
 def _get_jira_issue_with_retry(jira_conn, issue_key, cfg, expand=None):
